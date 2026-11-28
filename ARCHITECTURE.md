@@ -258,9 +258,16 @@ hard filters, the way a recruiter would, including the keyword "near misses" the
   * lengths, email and phone patterns, https-only links, number ranges;
   * notice / yes-no enums, known sites and modes only;
   * consent is required for any site that isn't Off.
-* Fields: contact (name, email, phone, city, PIN code, date of birth), links, work (company, title, total and
-  relevant years, notice, current / expected CTC, relocation, sponsorship, preferred locations, work mode, work
-  authorisation), profile (headline, key skills, summary, languages), **education: a list of up to 6 entries** (`+ Add education` / `✕ Remove`; each has level PhD / Master's /
+* Fields, in sections like real job forms:
+  * **About you:** name, email, phone, city, PIN code, date of birth, links;
+  * **Experience:** total and relevant years, then **a list of jobs** (`+ Add experience`, up to 6: company,
+    title, type Full-time / Internship / Contract / Part-time / Freelance, location, start and end month or "I
+    work here now", what you did ≤ 200 characters). `current_company` / `current_title` are derived from the
+    "I work here now" entry. Then notice period and current / expected CTC;
+  * **Preferences:** preferred locations, work mode, relocation, sponsorship, work authorisation;
+  * the rest below.
+  Repeatable lists share one generic `makeList()` in the page.
+* Other fields: profile (headline, key skills, summary, languages), **education: a list of up to 6 entries** (`+ Add education` / `✕ Remove`; each has level PhD / Master's /
   Bachelor's / Diploma / Class XII / Class X / Other, degree, college or board, start and end year, CGPA or %;
   forms saved before this load into the list via `_old_education`), gender and disability (both optional, "prefer not to say"), default answers.
   `for_claude()` leaves out email, phone, PIN code, date of birth and disability.
@@ -281,7 +288,39 @@ max 25):
 
 `site_for(url)` matches by host. It checks the exact host or a sub-domain, so `evilgreenhouse.io` doesn't match.
 
-**🔐 Signing in to the login sites** (`jobhunter connect <site> [user id]`, `scripts/connect_site.mjs`):
+**🗂 Answer bank: Claude asks you, once.**
+* When ✍️ Prepare writes a kit, Claude also returns `unknown_questions`: up to 3 things this job's form will
+  very likely ask that neither the resume, the 📝 form nor the saved answers cover (shifts, a certification, a
+  bond…). It never asks for passwords, OTPs or ID numbers, and writes "[to confirm]" instead of guessing.
+* They're queued in the `questions` table (open → asked → answered / skipped, de-duplicated) and the bot asks
+  at most 3 at a time, each as a message with `ForceReply`. Your reply (or plain text when only one question
+  is waiting) is saved to `data/users/<id>/answers.json` (0600, newest 100, same question replaces the old
+  answer). `skip` closes it.
+* Every later Prepare (and auto-apply) gets the saved answers inside `<saved_answers>`. `/answers` lists them
+  with 🗑 buttons. `/deleteme` removes them.
+
+**🔐 Signing in from a phone: `/signin`** (`login/server.py`, the `login` container):
+* `/signin` (AI-allowed users) shows each login site with ✅ / Sign out. Tapping a site makes the bot ask the
+  `login` service's **internal** API (`http://login:8791`, never published) for a ticket and send a **single-use
+  link** `SIGNIN_PUBLIC_URL/s/<token>` (32 random bytes, 10 minutes, one browser).
+* The link page streams a fresh **headless Chromium** (CDP `Page.startScreencast`, JPEG over a websocket) sized
+  to the phone, on the site's real login page. Taps become touch events, drags scroll, and a typing bar sends
+  text and Enter / ⌫ / Tab. The user logs in themselves, OTP and CAPTCHA included, then taps **✅ I'm signed in,
+  save**.
+* The service keeps **only that site's cookies** and hands them to the bot **exactly once** (`GET
+  /tickets/<token>`); the bot's `signin_poll` job (every 5 s, up to 11 min) stores them with
+  `storage.save_session` (0600 / 0700). The browser and its profile are deleted at once.
+* Guard rails: the remote browser may open only the site plus sign-in and CAPTCHA providers (`ALLOWED_EXTRA`:
+  Google, Apple, Microsoft, reCAPTCHA, hCaptcha, Cloudflare); other pages are blocked with CDP `Fetch`. At most
+  `LOGIN_MAX_BROWSERS` (2) at once, swept on expiry. One live ticket per user + site. No access log (URLs carry
+  tokens). Strict CSP, `no-store`, `X-Frame-Options: DENY`.
+* Isolation: the `login` container has **no volumes**, no bot token and no data, runs read-only as the host UID
+  with a tmpfs `/tmp`, 1.5 GB memory cap. Only port 8790 (the page) is published, and only on `127.0.0.1`.
+* **Public address:** `jobhunter tunnel on` runs `tailscale funnel --bg 8790` and writes
+  `SIGNIN_PUBLIC_URL=https://<machine>.<tailnet>.ts.net` to `.env`. Funnel is a stable HTTPS name on Tailscale,
+  so ngrok isn't needed. Only `/s/<token>` pages exist on that address. `jobhunter tunnel off` removes it.
+
+**🔐 Signing in on the server's own screen** (`jobhunter connect <site> [user id]`, `scripts/connect_site.mjs`):
 * These sites have no sign-in for outside apps, so there is no token to request. The bot **never asks for a
   password**: a password page of ours would be an account-takeover risk for every user, and automated logins trip
   the sites' OTP / CAPTCHA checks anyway.
@@ -444,7 +483,7 @@ jobhunter connections [id] · jobhunter disconnect <site> [id]
 
 ## 10. Tests & quality gates
 
-`tests/` contains about 450 tests. They make no network calls: LinkedIn and Telegram are faked in `tests/fakes.py`, Claude by a `FakeAI` / MockTransport and, for the worker, a fake `claude` binary.
+`tests/` contains about 500 tests. They make no network calls: LinkedIn and Telegram are faked in `tests/fakes.py`, Claude by a `FakeAI` / MockTransport and, for the worker, a fake `claude` binary.
 
 | File | Covers |
 |---|---|
@@ -461,6 +500,7 @@ jobhunter connections [id] · jobhunter disconnect <site> [id]
 | `test_ai_server.py` | worker command has no tools / no MCP / no settings, job text only on stdin inside `<job>`, empty API key dropped, parse + failure modes, timeout, hourly budget, HTTP API, compose isolation (no port, read-only, no Telegram token) |
 | `test_apply_form.py` | form validation (every rule), consent, profile storage 0600 + delete, site host matching, the page (sites/fields match Python, only Telegram's script, no backend), `#d=` URL round-trip, web_app keyboard, `/form` pre-fill from resume, saving / rejecting `web_app_data`, ✍️ Prepare (not allowed, kit + cache, failure, split messages), worker `/prepare` prompt |
 | `test_claude_first.py` | near-miss rule (which keyword rejects Claude reads, hard filters never), Claude rescues a keyword reject + alert tag, offline / AI-off / long-wait fallback to the keyword verdict, host-login detection + `prepare_home`, compose mount, referral: note fit, validation, client errors, payload, button → Claude straight away (no question), template fallback when Claude fails or isn't allowed, worker `/referral` prompt + endpoint, sign-ins: status without values, delete, path safety, removal with the user, login URLs on the site, admin `connect-info` / `connections` / `disconnect`, connect script (syntax, cookies of the site only, 0600), form status, new form fields |
+| `test_signin.py` | login service with a fake browser: host allow-list, cookie filter, ticket validation, random tokens + one live ticket per site, full flow (page → stream → tap → frame → save → cookies handed over once → link used up), public port has no API, expiry / busy / save-before-login / cancel, sweep; bot `/signin` gates, link button, poll saves 0600 / expiry message, sign out; compose isolation |
 | `test_bot.py` | approval flow, admin-only, resume upload, filter buttons & text, job buttons, user isolation, delivery cap/quiet/pause/blocked, Clear chat, /deleteme, manual scan cooldown |
 
 **The tests run automatically:**

@@ -170,7 +170,7 @@ def test_dockerfile_pins_claude_code_and_compose_isolates_worker():
     df = (root / "ai" / "Dockerfile").read_text()
     assert "@anthropic-ai/claude-code@2." in df
     compose = (root / "docker-compose.yml").read_text()
-    ai_part = compose.split("\n  ai:")[1]
+    ai_part = compose.split("\n  ai:")[1].split("\n  login:")[0]
     assert "ports:" not in ai_part and "read_only: true" in ai_part and "env_file" not in ai_part
     assert "TELEGRAM_BOT_TOKEN" not in ai_part and "AI_URL: http://ai:8787" in compose
     assert os.access(root / "scripts" / "jobhunter", os.X_OK)

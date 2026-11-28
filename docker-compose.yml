@@ -8,6 +8,7 @@ services:
     init: true
     environment:
       AI_URL: http://ai:8787           # the Claude worker below (internal network only)
+      LOGIN_API: http://login:8791     # the sign-in service below (internal API, never published)
     volumes:
       - ./data:/app/data               # database, resumes, logs: survive rebuilds
       - ./.env:/app/.env:ro
@@ -34,6 +35,25 @@ services:
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       AI_MODEL: ${AI_MODEL:-claude-sonnet-5-5}
       AI_MAX_CALLS_PER_HOUR: ${AI_MAX_CALLS_PER_HOUR:-120}
+    logging:
+      driver: json-file
+      options: { max-size: "1m", max-file: "2" }
+
+  # Remote sign-in: a headless Chrome streamed to the user's phone so they log in to Naukri / Indeed / ... themselves.
+  # Only the public page port is published, on 127.0.0.1, for Tailscale Funnel (jobhunter tunnel on).
+  # No volumes: it never sees the bot's data, token or anyone's files.
+  login:
+    build: ./login
+    image: job-hunter-login:latest
+    container_name: job-hunter-login
+    restart: unless-stopped
+    user: "${UID:-1000}:${GID:-1000}"
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:size=700m"]
+    shm_size: 256m
+    mem_limit: 1500m
+    ports: ["127.0.0.1:8790:8790"]
     logging:
       driver: json-file
       options: { max-size: "1m", max-file: "2" }

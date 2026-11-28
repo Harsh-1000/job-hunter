@@ -118,6 +118,19 @@ def session_status(user_id: int) -> dict[str, dict]:
     return out
 
 
+def save_session(user_id: int, site: str, cookies: list[dict]) -> Path:
+    """Save a sign-in (cookies of that site only, Playwright storage-state format), 0600 in a 0700 folder."""
+    from datetime import datetime, timezone
+    path = session_path(user_id, site)
+    user_dir(user_id, create=True)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.parent.chmod(0o700)
+    state = {"cookies": cookies, "origins": [], "site": site,
+             "saved_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    _write(path, json.dumps(state).encode())
+    return path
+
+
 def delete_session(user_id: int, site: str) -> bool:
     path = session_path(user_id, site)
     if path.exists():

@@ -114,6 +114,19 @@ case "$CMD" in
         mkdir -p "data/$(dirname "$rel")"; chmod 700 "data/$(dirname "$rel")"
         node scripts/connect_site.mjs "$site" "$url" "$hosts" "data/$rel" && echo "   (for Telegram user $uid)" ;;
     disconnect)  admin disconnect "${1:-}" "${2:-}" ;;
+    tunnel)      # public HTTPS address for the 🔐 /signin links (Tailscale Funnel -> 127.0.0.1:8790 only)
+        case "${1:-status}" in
+            on)
+                host="$(tailscale status --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))')"
+                if ! tailscale funnel --bg 8790; then
+                    echo "If it says 'access denied': sudo tailscale set --operator=\$USER   (once), then run this again."
+                    echo "If it prints a link: open it to allow Funnel for this machine, then run this again."; exit 1
+                fi
+                set_env SIGNIN_PUBLIC_URL "https://$host"
+                docker compose up -d && echo "Sign-in links now use https://$host (only /s/<one-time token> pages exist there)." ;;
+            off) tailscale funnel --bg 8790 off || true; set_env SIGNIN_PUBLIC_URL ""; docker compose up -d ;;
+            *)   tailscale funnel status; grep -s '^SIGNIN_PUBLIC_URL=' .env || echo "SIGNIN_PUBLIC_URL not set" ;;
+        esac ;;
     connections) admin connections "${1:-}" ;;
 
     help|-h|--help|*)
@@ -156,6 +169,7 @@ Job Hunter bot — helper commands (run from anywhere, also over SSH)
    jobhunter connect <site> [id]     open the site's login page in Chrome, save the sign-in
                                      sites: naukri indeed wellfound gfg linkedin
    jobhunter connections [id]        which sites are signed in · jobhunter disconnect <site> [id]
+   jobhunter tunnel on|off|status    public HTTPS (Tailscale Funnel) so users sign in from their phone: /signin
 TXT
         ;;
 esac

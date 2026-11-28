@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>Sign in · Job Hunter</title>
+<style>
+  :root { --bg: #0e1621; --bar: #17212b; --text: #f5f5f5; --hint: #8b9aa7; --accent: #2ea6ff; --ok: #31b545; --warn: #e0a800; }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) { --bg: #eef1f4; --bar: #ffffff; --text: #16181d; --hint: #6b7280; }
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden;
+               font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; height: 100dvh; }
+  header, footer { background: var(--bar); padding: 8px 10px; flex: none; }
+  header { display: flex; align-items: center; gap: 8px; }
+  .title { flex: 1; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .title small { display: block; font-weight: 400; color: var(--hint); font-size: 12px; }
+  button { font: inherit; border: 0; border-radius: 9px; padding: 8px 11px; background: var(--bg); color: var(--text); cursor: pointer; }
+  #save { background: var(--ok); color: #fff; font-weight: 600; width: 100%; padding: 11px; margin-top: 8px; }
+  #stage { flex: 1; position: relative; overflow: hidden; touch-action: none; background: #fff; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  .row { display: flex; gap: 6px; }
+  #type { flex: 1; min-width: 0; font: inherit; padding: 9px 10px; border-radius: 9px; border: 1px solid #8b9aa755;
+          background: var(--bg); color: var(--text); }
+  #msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center;
+         padding: 24px; background: var(--bg); color: var(--text); font-size: 16px; }
+  #msg b { display: block; font-size: 20px; margin-bottom: 8px; }
+  .note { font-size: 12px; color: var(--hint); margin-top: 6px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="title">🔐 Sign in to __SITE__<small id="timer">This link works for 10 minutes</small></div>
+  <button id="back" type="button" aria-label="Back">←</button>
+  <button id="reload" type="button" aria-label="Reload">⟳</button>
+</header>
+<div id="stage"><canvas id="view"></canvas><div id="msg"><div><b>Starting a secure browser…</b>It opens __SITE__'s real login page.</div></div></div>
+<footer>
+  <div class="row">
+    <input id="type" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"
+           placeholder="Tap a field above, then type here" enterkeyhint="enter" aria-label="Type into the page">
+    <button id="bs" type="button" aria-label="Backspace">⌫</button>
+    <button id="enter" type="button" aria-label="Enter">↵</button>
+    <button id="tab" type="button" aria-label="Next field">⇥</button>
+  </div>
+  <button id="save" type="button">✅ I'm signed in, save</button>
+  <div class="note">You type into the real site; the bot never sees your password. Only __SITE__'s sign-in cookies are saved.</div>
+</footer>
+<script>
+(function () {
+  "use strict";
+  var stage = document.getElementById("stage"), cv = document.getElementById("view"), ctx = cv.getContext("2d");
+  var msg = document.getElementById("msg"), typeBox = document.getElementById("type");
+  var ws, W = 0, H = 0, ended = false, left = __TTL__;
+
+  function show(title, text) { msg.innerHTML = ""; var d = document.createElement("div"), b = document.createElement("b");
+    b.textContent = title; d.appendChild(b); d.appendChild(document.createTextNode(text)); msg.appendChild(d); msg.style.display = "flex"; }
+  function send(o) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); }
+
+  function connect() {
+    var r = stage.getBoundingClientRect();
+    W = Math.round(r.width); H = Math.round(r.height);
+    cv.width = W; cv.height = H;
+    ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + location.pathname + "/ws");
+    ws.binaryType = "blob";
+    ws.onopen = function () { send({ t: "hello", w: W, h: H, ua: navigator.userAgent }); };
+    ws.onmessage = function (ev) {
+      if (typeof ev.data !== "string") {
+        createImageBitmap(ev.data).then(function (img) { msg.style.display = "none"; ctx.drawImage(img, 0, 0, W, H); });
+        return;
+      }
+      var m = JSON.parse(ev.data);
+      if (m.t === "confirm") {
+        if (confirm("You still seem to be on the login page. Save anyway?")) send({ t: "save", force: true });
+        return;
+      }
+      if (m.t === "nosave") { show("Not signed in yet", "Finish logging in on the page first, then tap Save."); setTimeout(function () { msg.style.display = "none"; }, 2500); }
+      if (m.t === "end") {
+        ended = true;
+        var why = { saved: ["✅ Saved", "You're signed in. Go back to Telegram; the bot confirms in a moment. You can close this page."],
+                    expired: ["Link expired", "Ask the bot for a new one: /signin"],
+                    busy: ["Busy", "Another sign-in is running. Try again in a few minutes."],
+                    failed: ["Couldn't start the browser", "Try again in a minute: /signin"],
+                    cancelled: ["Cancelled", "Nothing was saved."] }[m.why] || ["Closed", ""];
+        show(why[0], why[1]);
+      }
+    };
+    ws.onclose = function () { if (!ended) show("Disconnected", "Reload this page to continue (the link still works until it expires)."); };
+  }
+
+  function point(e) { var r = cv.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * (W / r.width), y: (e.clientY - r.top) * (H / r.height) }; }
+
+  // touch: a tap clicks, a drag scrolls
+  var start = null, last = null, moved = false;
+  stage.addEventListener("touchstart", function (e) { var t = e.touches[0]; start = last = point(t); moved = false; e.preventDefault(); }, { passive: false });
+  stage.addEventListener("touchmove", function (e) {
+    var p = point(e.touches[0]);
+    if (Math.abs(p.y - start.y) > 8 || Math.abs(p.x - start.x) > 8) moved = true;
+    if (moved) { send({ t: "scroll", x: p.x, y: p.y, dy: (last.y - p.y) * 1.5 }); last = p; }
+    e.preventDefault();
+  }, { passive: false });
+  stage.addEventListener("touchend", function (e) {
+    if (!moved && start) { send({ t: "tap", x: start.x, y: start.y }); typeBox.focus(); }
+    start = null; e.preventDefault();
+  }, { passive: false });
+  // mouse (laptop)
+  cv.addEventListener("click", function (e) { var p = point(e); send({ t: "click", x: p.x, y: p.y }); typeBox.focus(); });
+  stage.addEventListener("wheel", function (e) { var p = point(e); send({ t: "scroll", x: p.x, y: p.y, dy: e.deltaY }); e.preventDefault(); }, { passive: false });
+
+  // typing: whatever goes into the box is sent to the focused field of the page, the box stays empty
+  typeBox.addEventListener("beforeinput", function (e) {
+    if (e.inputType === "insertText" || e.inputType === "insertReplacementText" || e.inputType === "insertFromPaste") {
+      send({ t: "text", s: e.data || (e.dataTransfer && e.dataTransfer.getData("text")) || "" });
+    } else if (e.inputType === "deleteContentBackward") { send({ t: "key", k: "Backspace" }); }
+    else if (e.inputType === "insertLineBreak") { send({ t: "key", k: "Enter" }); }
+    e.preventDefault();
+  });
+  typeBox.addEventListener("keydown", function (e) {
+    if (e.key === "Enter") { send({ t: "key", k: "Enter" }); e.preventDefault(); }
+    if (e.key === "Tab") { send({ t: "key", k: "Tab" }); e.preventDefault(); }
+  });
+  typeBox.addEventListener("input", function () { typeBox.value = ""; });
+  document.getElementById("bs").onclick = function () { send({ t: "key", k: "Backspace" }); typeBox.focus(); };
+  document.getElementById("enter").onclick = function () { send({ t: "key", k: "Enter" }); };
+  document.getElementById("tab").onclick = function () { send({ t: "key", k: "Tab" }); typeBox.focus(); };
+  document.getElementById("back").onclick = function () { send({ t: "back" }); };
+  document.getElementById("reload").onclick = function () { send({ t: "reload" }); };
+  document.getElementById("save").onclick = function () { send({ t: "save" }); };
+
+  setInterval(function () {
+    if (ended) return;
+    left = Math.max(0, left - 1);
+    document.getElementById("timer").textContent = left ? Math.floor(left / 60) + ":" + ("0" + left % 60).slice(-2) + " left" : "expired";
+  }, 1000);
+  connect();
+})();
+</script>
+</body>
+</html>

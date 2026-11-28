@@ -18,8 +18,8 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Con
 
 from . import ai as ai_mod
 from . import apply_profile as ap
-from . import db, referral, storage, ui
-from .apply_sites import SITES
+from . import db, referral, signin, storage, ui
+from .apply_sites import SITES, login_sites
 from .config import settings
 from .filters import (MAX_KEYWORDS, MAX_LOCATIONS, POSTED, SENIOR_WORDS, Filters, location_label,
                       normalize_location, parse_applicants, parse_list,
@@ -681,6 +681,82 @@ async def on_prepare_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user
     await ask_questions(ctx.bot, user, row["title"])
 
 
+# =============== 🔐 remote sign-in to job sites (login container + public link) ===============
+
+SIGNIN_POLL_S = 5
+
+
+@active_only
+async def cmd_signin(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> None:
+    if not ai_allowed(user):
+        return await reply(update, ctx, "🔐 Site sign-in is for auto-apply, which uses Claude: ask the admin to turn "
+                                        "Claude on for you first.")
+    if not signin.SigninClient().enabled:
+        return await reply(update, ctx, ui.signin_off_text())
+    await reply(update, ctx, ui.signin_text(storage.session_status(user["id"])),
+                reply_markup=ui.signin_kb(login_sites(), storage.session_status(user["id"])))
+
+
+@active_only
+async def on_signin_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> None:
+    q = update.callback_query
+    site = q.data.split(":", 1)[1]
+    if site not in login_sites() or not ai_allowed(user):
+        return await q.answer("Not available.", show_alert=True)
+    client = signin.SigninClient()
+    try:
+        url = await client.create(user["id"], site) if client.enabled else None
+    finally:
+        await client.close()
+    if not url:
+        return await q.answer("The sign-in service isn't reachable right now. Try again in a minute.", show_alert=True)
+    await q.answer()
+    label = SITES[site]["label"]
+    await reply(update, ctx, ui.signin_link_text(label), reply_markup=InlineKeyboardMarkup(
+        [[InlineKeyboardButton(f"🔐 Open {label} login (10 min)", url=url)]]))
+    name = f"signin-{user['id']}-{site}"
+    for old in ctx.job_queue.get_jobs_by_name(name):
+        old.schedule_removal()
+    ctx.job_queue.run_repeating(signin_poll, interval=SIGNIN_POLL_S, first=SIGNIN_POLL_S, name=name,
+                                data={"uid": user["id"], "chat": user["chat_id"], "site": site,
+                                      "token": signin.token_of(url), "until": time.time() + 11 * 60})
+
+
+async def signin_poll(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    """Wait for the user to tap Save in the remote browser, then store that site's cookies."""
+    d = ctx.job.data
+    client = signin.SigninClient()
+    try:
+        st = await client.status(d["token"])
+    finally:
+        await client.close()
+    label = SITES[d["site"]]["label"]
+    status, text = st.get("status"), ""
+    if status == "collected" and st.get("cookies"):
+        storage.save_session(d["uid"], d["site"], st["cookies"])
+        log.info("user %s signed in to %s (%d cookies)", d["uid"], d["site"], len(st["cookies"]))
+        text = f"✅ <b>Signed in to {e(label)}.</b> Auto-apply can use it now. Sign out any time: /signin"
+    elif status in ("expired", "failed", "unknown") or time.time() > d["until"]:
+        text = f"⌛ The {e(label)} sign-in link expired without saving. Get a new one: /signin"
+    elif status == "error" and time.time() > d["until"]:
+        text = "⚠️ The sign-in service stopped answering. Try again: /signin"
+    if text:
+        ctx.job.schedule_removal()
+        await send(ctx.bot, d["chat"], text)
+
+
+@active_only
+async def on_signout_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> None:
+    q = update.callback_query
+    site = q.data.split(":", 1)[1]
+    if site in login_sites() and storage.delete_session(user["id"], site):
+        await q.answer(f"Signed out of {SITES[site]['label']}")
+    else:
+        await q.answer("Not signed in")
+    st = storage.session_status(user["id"])
+    await q.edit_message_text(ui.signin_text(st), parse_mode=ParseMode.HTML, reply_markup=ui.signin_kb(login_sites(), st))
+
+
 # =============== the answer bank: Claude asks, you answer once ===============
 
 MAX_OPEN_ASKS = 3
@@ -1180,6 +1256,7 @@ COMMANDS = [
     ("alive", "🟢 Is it working? Am I being hunted for?"),
     ("form", "📝 Application form (fill once, choose auto-apply sites)"),
     ("answers", "🗂 Saved answers to job-form questions"),
+    ("signin", "🔐 Sign in to Naukri / Indeed / Wellfound / GFG"),
     ("scan", "🔍 Search LinkedIn now"), ("filters", "⚙️ All filters"), ("resume", "📄 Your resume"),
     ("titles", "🔎 Add / remove job titles"), ("addtitle", "➕ Add job titles"), ("location", "📍 Set locations"), ("threshold", "🎯 Min match %"),
     ("years", "👤 Your years of experience"), ("saved", "⭐ Saved & applied jobs"),
@@ -1258,6 +1335,9 @@ def build() -> Application:
     app.add_handler(CallbackQueryHandler(on_referral_button, pattern=r"^ref:"))
     app.add_handler(CallbackQueryHandler(on_prepare_button, pattern=r"^prep:", block=False))
     app.add_handler(CallbackQueryHandler(on_answer_button, pattern=r"^ans:"))
+    app.add_handler(CommandHandler(["signin", "connect", "login"], cmd_signin, filters=private))
+    app.add_handler(CallbackQueryHandler(on_signin_button, pattern=r"^si:"))
+    app.add_handler(CallbackQueryHandler(on_signout_button, pattern=r"^so:"))
     app.add_handler(CommandHandler("answers", cmd_answers, filters=private))
     app.add_handler(CallbackQueryHandler(on_resume_button, pattern=r"^r:"))
     app.add_handler(CallbackQueryHandler(on_clear_button, pattern=r"^c:"))

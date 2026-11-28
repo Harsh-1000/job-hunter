@@ -1,1 +1,2 @@
 pytest>=8,<10
+aiohttp==3.11.11

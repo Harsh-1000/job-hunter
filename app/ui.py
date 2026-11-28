@@ -51,6 +51,7 @@ I watch LinkedIn for new jobs that fit <b>your</b> resume and send them the mome
 /insights – skills you're missing most
 /alive – 🟢 is it working? (is the bot hunting for me right now)
 /form – 📝 application form (fill once; choose auto-apply sites)
+/signin – 🔐 sign in to Naukri / Indeed / Wellfound / GFG (for auto-apply)
 /answers – 🗂 your saved answers to job-form questions (Claude asks you once)
 🤖 Claude judges the fit when your admin allowed it (⚙️ Filters → 🤖 to switch off)
 /status – stats · /pause – pause or resume alerts
@@ -581,6 +582,46 @@ def apply_profile_text(p, login_sites: list[str], signed_in: dict | None = None)
     if p.missing():
         lines.append("\n⚠️ Still missing: " + e(", ".join(p.missing())))
     return "\n".join(lines)
+
+
+# ---------- 🔐 sign in to job sites ----------
+
+def signin_text(status: dict) -> str:
+    from .apply_sites import SITES, login_sites
+    lines = ["🔐 <b>Sign in to job sites</b> (for auto-apply)", ""]
+    for k in login_sites():
+        st = status.get(k)
+        lines.append(f"{'✅' if st else '▫️'} {e(SITES[k]['label'])}" + (f" · signed in {st['saved']}" if st else ""))
+    lines += ["", "Tap a site: I send a link that opens its <b>real login page</b> in a secure browser on the "
+                  "server, shown on your phone. You log in yourself (OTP / CAPTCHA too) and tap <b>Save</b>.",
+              "<i>I never see or store your password: only that site's sign-in cookies are kept, privately, "
+              "and you can sign out here any time.</i>"]
+    return "\n".join(lines)
+
+
+def signin_kb(sites: list[str], status: dict) -> InlineKeyboardMarkup:
+    from .apply_sites import SITES
+    rows = []
+    for k in sites:
+        row = [B(("🔄 " if k in status else "🔐 ") + SITES[k]["label"], callback_data=f"si:{k}")]
+        if k in status:
+            row.append(B("Sign out", callback_data=f"so:{k}"))
+        rows.append(row)
+    return InlineKeyboardMarkup(rows)
+
+
+def signin_link_text(label: str) -> str:
+    return (f"🔐 <b>{e(label)} sign-in</b>\n"
+            "1. Tap the button: a browser opens on the real login page.\n"
+            "2. Tap a field there, then type in the box at the bottom. Log in as usual (OTP / CAPTCHA too).\n"
+            "3. Once you see your account, tap <b>✅ I'm signed in, save</b>.\n\n"
+            "<i>The link works once, for 10 minutes, and only for this site. Don't forward it.</i>")
+
+
+def signin_off_text() -> str:
+    return ("🔐 Sign-in from your phone isn't set up on this server yet (the admin runs "
+            "<code>jobhunter tunnel on</code>). Meanwhile the admin can sign in on the server's screen with "
+            "<code>jobhunter connect &lt;site&gt;</code>.")
 
 
 # ---------- answer bank ----------

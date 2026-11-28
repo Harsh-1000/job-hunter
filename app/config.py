@@ -56,6 +56,9 @@ class Settings:
     ai_max_per_cycle: int = max(0, _int("AI_MAX_PER_CYCLE", 20))
     ai_timeout_s: float = _float("AI_TIMEOUT_SECONDS", 100)
     # 📝 Application form: the static Mini App page (GitHub Pages of this repo, folder docs/apply-form)
+    # remote sign-in service (login container) and its public address (Tailscale Funnel / any HTTPS tunnel)
+    login_api: str = os.getenv("LOGIN_API", "")
+    signin_public_url: str = os.getenv("SIGNIN_PUBLIC_URL", "")
     form_url: str = os.getenv("FORM_URL", "https://harsh-1000.github.io/job-hunter/apply-form/").strip()
 
     @property

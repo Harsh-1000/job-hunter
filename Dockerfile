@@ -18,6 +18,7 @@ RUN pip install -r requirements-dev.txt
 COPY app ./app
 COPY tests ./tests
 COPY ai/server.py ./ai/server.py
+COPY login/server.py login/page.html ./login/
 COPY main.py ./
 RUN python -m pytest -q -p no:cacheprovider && touch /tmp/tests-passed
 
