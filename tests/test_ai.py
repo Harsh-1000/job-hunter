@@ -336,8 +336,11 @@ def test_job_text_shows_claude_verdict():
 
 def test_job_text_offline_tag_and_plain_keyword():
     t = ui.job_text(_row({"match": {}, "ai_offline": "offline"}, score=60))
-    assert "Match 60%" in t and "Claude unavailable" in t
-    assert "Claude" not in ui.job_text(_row({"match": {}}, score=60))
+    assert "Match 60%" in t and "Keyword match" in t and "it was unavailable" in t and "Reviewed by" not in t
+    plain = ui.job_text(_row({"match": {}}, score=60))
+    assert "⚙️ <b>Keyword match</b>" in plain and "Claude" not in plain
+    ai = ui.job_text(_row({"match": {}, "ai": {"verdict": "good", "why": "fits"}}, score=70))
+    assert "✅ <b>Reviewed by Claude</b>" in ai and "Keyword match" not in ai
 
 
 def test_alive_text_ai_line():

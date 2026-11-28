@@ -197,6 +197,9 @@ hard filters, the way a recruiter would, including the keyword "near misses" the
   * a score below the user's threshold → `threshold`;
   * otherwise `pending`, with Claude's score replacing the keyword score. The alert shows `🤖 Claude: 82% ·
     Strong fit` plus the *why*;
+  * every alert says where it came from: **"✅ Reviewed by Claude"** or **"⚙️ Keyword match"** (plus "Claude
+    didn't review this one: it was unavailable" when it fell back). The user's 🎯 threshold is compared with
+    Claude's score when Claude reviewed the job, otherwise with the keyword score;
   * when the keyword match had said no, the alert adds "🔍 Found by Claude: the keyword match had missed this
     one" (`details["ai_rescued"]`).
 * **Cache:** `ai_verdicts(job_id, phash)`, where `phash` = sha1(resume text, targets, years). A job is judged once

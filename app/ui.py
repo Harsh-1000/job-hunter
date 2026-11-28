@@ -195,13 +195,15 @@ def job_text(row, state: str = "") -> str:
     else:
         bar = "🟩" * round(score / 20) + "⬜" * (5 - round(score / 20))
         if ai:
+            lines.append("✅ <b>Reviewed by Claude</b>")
             lines.append(f"🤖 <b>Claude: {score}% · {e(AI_LABELS.get(ai.get('verdict'), ''))}</b> {bar}")
             lines.append(f"💬 <i>{e(ai.get('why', ''))}</i>")
             if d.get("ai_rescued"):
                 lines.append("🔍 <i>Found by Claude: the keyword match had missed this one</i>")
         else:
-            lines.append(f"🎯 <b>Match {score}%</b> {bar}"
-                         + (" <i>(keyword match — Claude unavailable)</i>" if d.get("ai_offline") else ""))
+            lines.append("⚙️ <b>Keyword match</b> (Claude didn't review this one: it was unavailable)"
+                         if d.get("ai_offline") else "⚙️ <b>Keyword match</b>")
+            lines.append(f"🎯 <b>Match {score}%</b> {bar}")
         if m.get("matched"):
             lines.append(f"✅ You have: {e(', '.join(m['matched'][:8]))}")
         missing = (ai or {}).get("missing") or m.get("missing")
@@ -395,7 +397,8 @@ PROMPTS = {
     "quiet": "🌙 Send <b>quiet hours</b> (no alerts, they wait until morning), like <code>23-8</code>, "
              "or <code>off</code>.",
     "myy": "👤 Send <b>your years of experience</b>, like <code>2.5</code> (or <code>auto</code> to use your resume).",
-    "thr": "🎯 Send the <b>minimum match %</b> (0–100). <code>0</code> sends everything.",
+    "thr": "🎯 Send the <b>minimum match %</b> (0–100). <code>0</code> sends everything.\n"
+           "<i>When Claude reviews a job, its score is used; otherwise the keyword match score.</i>",
 }
 
 

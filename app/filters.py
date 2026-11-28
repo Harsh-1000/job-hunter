@@ -215,7 +215,8 @@ def summary(f: Filters, resume_years: float | None = None) -> str:
         f"📄 Job type: {names(f.job_types, JOB_TYPES)}",
         f"🏠 Work type: {names(f.work_types, WORK_TYPES)}",
         f"⚡ Easy Apply only: {'Yes' if f.easy_apply else 'No'}",
-        f"🎯 Match threshold: {f.min_score}%" + (" (send all)" if f.min_score == 0 else ""),
+        f"🎯 Match threshold: {f.min_score}%" + (" (send all)" if f.min_score == 0 else "")
+        + (" · compared with Claude's score when Claude reviews a job" if f.ai_judge else ""),
         f"👤 My experience: {f.years(resume_years):g} yrs" + (" (set by you)" if f.my_years is not None else ""),
         f"🧮 Max years a job may ask: {'Any' if max_y is None else f'{max_y:g}'}"
         + (" (auto)" if f.max_years is None else ""),
