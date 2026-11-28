@@ -83,9 +83,48 @@ def in_cooldown() -> str:
     return ""
 
 
+REST_WINDOW_MINUTES = 60
+
+
+def resting_until() -> str:
+    """When the health guard put LinkedIn to rest: until when (UTC), else ''."""
+    r = db.get_meta("rest_until")
+    return r if r and r > db.iso() else ""
+
+
+def _recent_limits() -> list[str]:
+    try:
+        stamps = json.loads(db.get_meta("limit_log") or "[]")
+    except ValueError:
+        stamps = []
+    cut = db.iso(db.now() - timedelta(minutes=REST_WINDOW_MINUTES))
+    return [t for t in stamps if isinstance(t, str) and t >= cut]
+
+
+def start_rest(hours: float | None = None, reason: str = "") -> str:
+    """Long rest: no LinkedIn request at all until it ends (no test requests), then a fresh start."""
+    hours = settings.linkedin_rest_hours if hours is None else hours
+    until = db.iso(db.now() + timedelta(hours=hours))
+    db.set_meta("cooldown_until", until)
+    db.set_meta("cooldown_probe_at", "")
+    db.set_meta("cooldown_minutes", "0")     # after the rest, pauses start small again
+    db.set_meta("rest_until", until)
+    db.set_meta("rest_reason", reason)
+    db.set_meta("limit_log", "[]")
+    log.warning("LinkedIn health guard: resting until %s (%s)", until, reason or "manual")
+    return until
+
+
 def start_cooldown() -> int:
     """10 min, doubling (20, 40, 60) while LinkedIn keeps refusing. Halfway through, one test request is allowed
-    (probe_due): if LinkedIn already lets us back, scanning resumes early instead of waiting out the pause."""
+    (probe_due): if LinkedIn already lets us back, scanning resumes early instead of waiting out the pause.
+    Health guard: the Nth rate limit within an hour (LINKEDIN_REST_AFTER, default 3) turns the pause into a long
+    rest (LINKEDIN_REST_HOURS, default 3) with no requests at all."""
+    stamps = _recent_limits() + [db.iso()]
+    if len(stamps) >= settings.linkedin_rest_after:
+        start_rest(reason=f"{len(stamps)} rate limits within an hour")
+        return int(round(settings.linkedin_rest_hours * 60))
+    db.set_meta("limit_log", json.dumps(stamps))
     prev = int(db.get_meta("cooldown_minutes", "0") or 0)
     minutes = min(settings.max_cooldown_minutes, max(10, prev * 2))
     db.set_meta("cooldown_minutes", str(minutes))
@@ -104,6 +143,7 @@ def clear_cooldown() -> None:
     db.set_meta("cooldown_minutes", "0")
     db.set_meta("cooldown_until", "")
     db.set_meta("cooldown_probe_at", "")
+    db.set_meta("rest_until", "")
 
 
 # ---------------- evaluation (also used when a user changes filters / resume) ----------------
@@ -308,7 +348,8 @@ class Scanner:
         until = in_cooldown()
         probing = bool(until) and probe_due()
         if until and not probing:
-            res.skipped = f"LinkedIn asked us to slow down — paused until {local_time(until)}"
+            res.skipped = (f"LinkedIn is resting until {local_time(until)} after repeated rate limits (fresh start then)"
+                           if resting_until() else f"LinkedIn asked us to slow down — paused until {local_time(until)}")
             await self.ai_review(self._users(only_user), res)   # Claude can still finish what's queued
             return res
         if probing:   # the first request of this cycle tests whether LinkedIn lets us back early

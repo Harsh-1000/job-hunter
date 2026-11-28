@@ -5,7 +5,9 @@
     python -m app.admin block <id>         remove someone's access
     python -m app.admin make-admin <id>    make a user admin
     python -m app.admin stats              totals
-    python -m app.admin reset-cooldown     forget a LinkedIn rate-limit pause
+    python -m app.admin reset-cooldown     forget a LinkedIn rate-limit pause (also ends a rest)
+    python -m app.admin linkedin-watch     ask the 🩺 LinkedIn watcher (Claude) to check now and act
+    python -m app.admin rest [hours]       rest LinkedIn now: no requests for N hours (default 3), then a fresh start
     python -m app.admin ai-status          Claude judge: worker health, state, who may use it
     python -m app.admin ai-allow <id>      let a user use the Claude judge (admins always can)
     python -m app.admin ai-block <id>      stop a user using it
@@ -23,7 +25,8 @@ import sys
 from . import ai as ai_mod
 from . import db, storage
 from .apply_sites import SITES, login_sites
-from .scanner import ai_allowed, clear_cooldown, in_cooldown, user_context
+from .timefmt import local_time
+from .scanner import ai_allowed, clear_cooldown, in_cooldown, start_rest, user_context
 
 
 async def _ai_test(uid: int | None) -> int:
@@ -133,6 +136,24 @@ def main(argv: list[str]) -> int:
             s_ = st.get(site)
             print(f"{site:<10} " + (f"signed in {s_['saved']} · {s_['cookies']} cookies · expires {s_['expires'] or '?'}"
                                     if s_ else "not signed in"))
+        return 0
+    if cmd == "linkedin-watch":
+        from . import linkedin_watch
+        out = asyncio.run(linkedin_watch.check("manual (admin)"))
+        if out is None:
+            print("The watcher got no answer from Claude (worker off, not logged in, or over budget).")
+            return 1
+        print(f"{out['decision']['action']}: {out['done']}\n{out['decision']['reason']}")
+        return 0
+    if cmd == "rest":
+        try:
+            hours = float(arg) if arg else None
+        except ValueError:
+            print("Usage: jobhunter rest [hours]   (default LINKEDIN_REST_HOURS, 3)")
+            return 1
+        until = start_rest(hours, reason="started by the admin")
+        print(f"LinkedIn resting until {local_time(until)}: no LinkedIn requests until then, then a fresh start. "
+              "Undo: jobhunter reset-cooldown")
         return 0
     if cmd == "reset-cooldown":
         clear_cooldown()

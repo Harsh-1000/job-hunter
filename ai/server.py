@@ -215,6 +215,36 @@ WORLD_RULES = """For every <job> below, return one entry with its id:
 - why: one short line a candidate would find useful (the level asked, the stack, and where), no fluff."""
 
 
+# 🩺 LinkedIn watcher: decide how the scanner should treat LinkedIn's rate limits right now
+WATCH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "action": {"type": "string", "enum": ["none", "pause", "rest", "resume"]},
+        "minutes": {"type": "integer", "minimum": 0, "maximum": 360},
+        "reason": {"type": "string", "maxLength": 300},
+        "notify": {"type": "boolean"},
+    },
+    "required": ["action", "minutes", "reason", "notify"],
+}
+WATCH_SYSTEM = (
+    "You are the on-call engineer for a small job-alert bot. Your only job: keep its LinkedIn scanner working, "
+    "getting fresh jobs to users quickly while staying inside LinkedIn's rate limits. You can only choose one of "
+    "the listed actions; you cannot run commands or change code. Never suggest evading limits (proxies, other "
+    "IPs, accounts, fake browsers): waiting is the only remedy. Answer only with the JSON asked for."
+)
+WATCH_RULES = """Decide what the scanner should do now. Actions:
+- "none": carry on (also when a pause is already running and is the right length).
+- "pause" with minutes ({pause_min}-{pause_max}): stop LinkedIn requests for that long; one test request goes out
+  halfway, and scanning resumes early if it works.
+- "rest" with minutes (60-360): no LinkedIn request at all for that long, so LinkedIn's count for the IP clears
+  completely, then a fresh start. Use it when limits keep coming back soon after each pause.
+- "resume": end the current pause or rest now (only when you're confident it's over-cautious).
+Weigh it: every minute paused can miss jobs (only jobs <= 30 min old are sent), but repeated 429s miss more and can
+make LinkedIn stricter. Learn from past_decisions and what followed them. Look at time-of-day patterns in history.
+reason: one or two plain sentences for the admin (what you saw, what you chose). notify: true if the admin should
+hear about it even when action is "none" (e.g. something looks wrong)."""
+
+
 def host_login() -> bool:
     """The host's Claude Code login is mounted in (its credentials file is there)."""
     return os.path.isfile(os.path.join(HOST_CLAUDE, ".credentials.json"))
@@ -385,6 +415,22 @@ def world_prompt(body: dict) -> str:
     return "\n".join(parts)
 
 
+def watch_prompt(body: dict) -> str:
+    if not isinstance(body.get("state"), dict) or not isinstance(body.get("history"), list):
+        raise AIError("need state and history", 400)
+    lim = body.get("limits") or {}
+    pm = lim.get("pause_minutes") or [5, 90]
+    rules = WATCH_RULES.replace("{pause_min}", str(pm[0])).replace("{pause_max}", str(pm[1]))
+    return "\n".join([
+        rules, "",
+        "<about>", _clip(body.get("about"), 2000), "</about>",
+        f"<trigger>{_clip(body.get('trigger'), 40)}</trigger>",
+        "<state>", _clip(json.dumps(body.get("state")), 1500), "</state>",
+        "<history_15min_buckets_utc>", _clip(json.dumps(body.get("history")), 9000), "</history_15min_buckets_utc>",
+        "<past_decisions>", _clip(json.dumps(body.get("past_decisions") or []), 3000), "</past_decisions>",
+    ])
+
+
 def _limited(prompt: str, system: str, schema: dict) -> dict:
     if not budget.take():
         raise AIError("hourly AI budget used up", 429)
@@ -402,6 +448,10 @@ def prepare(body: dict) -> dict:
 
 def judge(body: dict) -> dict:
     return _limited(judge_prompt(body), JUDGE_SYSTEM, JUDGE_SCHEMA)
+
+
+def watch(body: dict) -> dict:
+    return _limited(watch_prompt(body), WATCH_SYSTEM, WATCH_SCHEMA)
 
 
 def world(body: dict) -> list:
@@ -434,7 +484,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         routes = {"/judge": lambda b: {"verdict": judge(b)}, "/prepare": lambda b: {"kit": prepare(b)},
-                  "/referral": lambda b: {"referral": referral(b)}, "/world": lambda b: {"jobs": world(b)}}
+                  "/referral": lambda b: {"referral": referral(b)}, "/world": lambda b: {"jobs": world(b)},
+                  "/linkedin-watch": lambda b: {"decision": watch(b)}}
         if self.path not in routes:
             return self._send(404, {"error": "not found"})
         n = int(self.headers.get("Content-Length") or 0)

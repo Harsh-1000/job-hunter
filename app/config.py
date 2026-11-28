@@ -47,6 +47,13 @@ class Settings:
     delay_min: float = _float("REQUEST_DELAY_MIN", 2)
     delay_max: float = _float("REQUEST_DELAY_MAX", 5)
     max_cooldown_minutes: int = _int("MAX_COOLDOWN_MINUTES", 60)
+    # LinkedIn health guard: this many rate limits within an hour -> a long rest with NO requests at all (not even
+    # test requests), so LinkedIn's count for this IP clears completely; then a fresh start.
+    linkedin_rest_after: int = max(2, _int("LINKEDIN_REST_AFTER", 3))
+    # 🩺 LinkedIn watcher (app/linkedin_watch.py): Claude checks the scanner's health every N minutes and right after
+    # a rate limit, and picks none / pause / rest / resume. 0 = off (the rule-based guard still works).
+    linkedin_watch_minutes: float = _float("LINKEDIN_WATCH_MINUTES", 15)
+    linkedin_rest_hours: float = max(0.5, _float("LINKEDIN_REST_HOURS", 3))
 
     # Logs (data/logs) are rotated hourly and deleted after this many hours.
     log_retention_hours: int = max(1, _int("LOG_RETENTION_HOURS", 12))

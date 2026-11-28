@@ -173,7 +173,50 @@ def test_refused_detail_fetch_stops_the_cycle():
 
 def test_cooldown_doubles():
     from app.scanner import start_cooldown
-    assert [start_cooldown() for _ in range(5)] == [10, 20, 40, 60, 60]
+
+    def spaced():   # limits more than an hour apart: the health guard doesn't step in
+        m = start_cooldown()
+        db.set_meta("limit_log", "[]")
+        return m
+    assert [spaced() for _ in range(5)] == [10, 20, 40, 60, 60]
+
+
+def test_third_limit_in_an_hour_rests_three_hours_with_no_test_requests():
+    from datetime import timedelta
+    from app.scanner import probe_due, resting_until, start_cooldown
+    add_user(1)
+    assert start_cooldown() == 10 and start_cooldown() == 20 and not resting_until()
+    assert start_cooldown() == 180                       # 3rd within an hour: long rest
+    until = resting_until()
+    assert until and in_cooldown() == until and not probe_due()
+    assert db.iso(db.now() + timedelta(hours=2, minutes=59)) < until <= db.iso(db.now() + timedelta(hours=3))
+    db.set_meta("cooldown_probe_at", "")
+    n = len(FakeLinkedIn.instances)
+    res = run(Scanner(factory(listings=LISTING, descriptions=DESCS)))
+    assert "resting until" in res.skipped and len(FakeLinkedIn.instances) == n      # not one request
+    # rest over: fresh start, small pauses again
+    db.set_meta("cooldown_until", db.iso(db.now() - timedelta(seconds=1)))
+    res = run(Scanner(factory(listings=LISTING, descriptions=DESCS)))
+    assert not res.error and not in_cooldown() and not resting_until()
+    assert start_cooldown() == 10
+
+
+def test_old_limits_dont_count_toward_a_rest():
+    import json as _json
+    from datetime import timedelta
+    from app.scanner import resting_until, start_cooldown
+    old = [db.iso(db.now() - timedelta(minutes=70)), db.iso(db.now() - timedelta(minutes=65))]
+    db.set_meta("limit_log", _json.dumps(old))
+    start_cooldown()
+    assert not resting_until() and len(_json.loads(db.get_meta("limit_log"))) == 1
+
+
+def test_admin_rest_and_reset():
+    from app import admin
+    from app.scanner import resting_until
+    assert admin.main(["rest", "1.5"]) == 0 and resting_until()
+    assert admin.main(["rest", "lots"]) == 1
+    assert admin.main(["reset-cooldown"]) == 0 and not resting_until() and not in_cooldown()
 
 
 def test_threshold_change_reevaluates_without_refetch():

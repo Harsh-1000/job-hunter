@@ -52,6 +52,8 @@ case "$CMD" in
     make-admin)     need_id "${1:-}"; admin make-admin "$1" ;;
     stats)          admin stats ;;
     reset-cooldown) admin reset-cooldown ;;
+    rest)    admin rest "${1:-}" ;;
+    watch)   admin linkedin-watch ;;
 
     # ---------------- run the bot
     start)   docker compose up -d ;;
@@ -146,6 +148,8 @@ Job Hunter bot — helper commands (run from anywhere, also over SSH)
    jobhunter approve <id>      let a waiting user in   ·   jobhunter block <id>
    jobhunter make-admin <id>   give admin rights
    jobhunter stats             totals   ·   jobhunter reset-cooldown   forget a LinkedIn rate-limit pause
+   jobhunter watch             ask the 🩺 LinkedIn watcher (Claude) to check the scanner now
+   jobhunter rest [hours]      rest LinkedIn (no requests) for N hours, default 3, then a fresh start
 
  Bot
    jobhunter start | stop | restart

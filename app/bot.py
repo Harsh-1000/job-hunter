@@ -20,6 +20,7 @@ from . import ai as ai_mod
 from . import apply_profile as ap
 from . import db, referral, signin, storage, ui
 from . import world as world_mod
+from . import linkedin_watch
 from .apply_sites import SITES, login_sites
 from .config import settings
 from .timefmt import local_time
@@ -27,7 +28,7 @@ from .filters import (MAX_KEYWORDS, queries_for, MAX_LOCATIONS, POSTED, SENIOR_W
                       normalize_location, parse_applicants, parse_list,
                       parse_quiet_hours, parse_threshold, parse_years)
 from .resume import ResumeError, build_profile, extract_text, find_name
-from .scanner import Scanner, ai_allowed, in_cooldown, reevaluate_user, user_context
+from .scanner import Scanner, ai_allowed, in_cooldown, reevaluate_user, resting_until, user_context
 
 log = logging.getLogger(__name__)
 e = html.escape
@@ -858,7 +859,8 @@ async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> No
         f"🕘 Last scan: {e(db.get_meta('last_cycle_at', 'never'))} — {e(db.get_meta('last_cycle', '-'))}",
     ]
     if cooldown:
-        lines.append(f"🐢 LinkedIn rate limit: waiting until {local_time(cooldown)}")
+        lines.append(f"😴 LinkedIn resting until {local_time(cooldown)} after repeated rate limits (fresh start then)"
+                     if resting_until() else f"🐢 LinkedIn rate limit: waiting until {local_time(cooldown)}")
     lines += [
         "",
         f"📬 Sent today: {s.get('sent_today', 0)} · total {sum(s.get(k, 0) for k in db.SHOWN)}",
@@ -990,8 +992,42 @@ async def run_cycle(app: Application, only_user: int | None = None):
             db.set_meta("last_cycle_at", local_time(db.iso()))
             db.set_meta("last_cycle", res.summary())
             db.record_cycle(res)
+    if "rate limit" in (res.error or "") and watcher_on() and not linkedin_watch.recently_ran():
+        app.create_task(run_linkedin_watch(app, "rate limit just now"))   # 🩺 Claude looks at it right away
     await deliver_all(app)
     return res
+
+
+# =============== 🩺 LinkedIn watcher (Claude keeps the LinkedIn scanner healthy) ===============
+
+def watcher_on() -> bool:
+    return bool(settings.ai_url) and settings.linkedin_watch_minutes > 0
+
+
+async def run_linkedin_watch(app: Application, trigger: str = "scheduled") -> dict | None:
+    lock = app.bot_data.setdefault("watch_lock", asyncio.Lock())
+    if lock.locked():
+        return None
+    async with lock:
+        try:
+            out = await linkedin_watch.check(trigger)
+        except Exception:
+            log.exception("LinkedIn watcher crashed")
+            return None
+    if out and out["decision"]["notify"]:
+        d = out["decision"]
+        text = (f"🩺 <b>LinkedIn watcher</b> (Claude)\n<b>{e(out['done'][:1].upper() + out['done'][1:])}</b>"
+                + (f"\n{e(d['reason'])}" if d["reason"] else ""))
+        for a in db.admins():
+            try:
+                await send(app.bot, a["chat_id"], text, kind="system")
+            except TelegramError as err:
+                log.warning("watcher message to admin %s failed: %s", a["id"], err)
+    return out
+
+
+async def linkedin_watch_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    await run_linkedin_watch(ctx.application)
 
 
 async def scheduled_cycle(ctx: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1136,6 +1172,10 @@ def watchdog_problem(app) -> str:
     """'' when healthy, else a short description of what's wrong."""
     h = health_state(app)
     if h["cooldown"]:
+        if resting_until():
+            return (f"LinkedIn kept rate-limiting ({db.get_meta('rest_reason') or 'repeatedly'}), so LinkedIn scanning "
+                    f"is resting until {local_time(h['cooldown'])}: no LinkedIn requests at all, so its limit clears "
+                    "completely, then a fresh start. 🌍 /world jobs keep coming meanwhile.")
         return f"LinkedIn rate-limited the scanner; paused until {local_time(h['cooldown'])}"
     limit = max(15.0, 4 * settings.scan_every_minutes)
     if h["last_age"] is None:
@@ -1399,6 +1439,10 @@ async def post_init(app: Application) -> None:
     jq.run_repeating(prune_job, interval=timedelta(hours=6), first=600, name="prune")
     jq.run_repeating(log_cleanup_job, interval=timedelta(hours=1), first=60, name="log-cleanup")
     jq.run_repeating(watchdog_job, interval=timedelta(minutes=5), first=300, name="watchdog")
+    if watcher_on():
+        jq.run_repeating(linkedin_watch_job, interval=timedelta(minutes=settings.linkedin_watch_minutes), first=240,
+                         name="linkedin-watch", job_kwargs={"misfire_grace_time": 120, "coalesce": True,
+                                                            "max_instances": 1})
     jq.run_repeating(world_job, interval=timedelta(minutes=settings.world_every_minutes), first=120, name=WORLD_JOB,
                      job_kwargs={"misfire_grace_time": 120, "coalesce": True, "max_instances": 1})
     jq.run_daily(daily_report_job, time=dtime(9, 0, tzinfo=ZoneInfo(settings.timezone)), name="daily-report")
