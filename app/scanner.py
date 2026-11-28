@@ -328,8 +328,10 @@ class Scanner:
                 for page in range(settings.pages_first_scan):
                     cards = await client.search(query, start=page * 10)
                     res.searches += 1
-                    if probing:   # LinkedIn answered: the pause is over
-                        clear_cooldown()
+                    if probing:   # LinkedIn answered: the pause is over. Its length is only reset after a fully
+                        # clean cycle, so a 429 right after the test request still doubles the next pause
+                        db.set_meta("cooldown_until", "")
+                        db.set_meta("cooldown_probe_at", "")
                         probing = False
                         res.resumed_early = True
                     if not cards:

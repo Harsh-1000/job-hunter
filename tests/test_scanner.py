@@ -123,6 +123,16 @@ def test_cooldown_test_request_resumes_early():
     assert [r["job_id"] for r in db.deliveries(1, ("pending",))] == ["1"]
 
 
+def test_429_right_after_a_passed_test_still_doubles():
+    from datetime import timedelta
+    from app.scanner import start_cooldown
+    add_user(1)
+    start_cooldown()
+    db.set_meta("cooldown_probe_at", db.iso(db.now() - timedelta(seconds=1)))
+    res = run(Scanner(factory(listings=LISTING, descriptions=DESCS, rate_limit_after=1)))
+    assert res.resumed_early and "backing off 20 min" in res.error and in_cooldown()
+
+
 def test_failed_test_request_doubles_the_pause_and_waits_again():
     from datetime import timedelta
     from app.scanner import probe_due, start_cooldown

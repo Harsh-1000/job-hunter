@@ -89,7 +89,7 @@
   * on the **first** 429 / 999 it stops the cycle, with no retries: retrying a server that just said "slow down" makes its block last longer;
   * a **refused connection** (`httpx.ConnectError` / `ConnectTimeout`, `linkedin.Refused`) is treated the same way. The logs showed "All connection attempts failed" right after 429s while Telegram still worked, so LinkedIn was dropping the connection; before, it counted as a network blip and the next cycle retried 3 min later. A read timeout is still a normal network error;
   * the whole scanner then **cools down** for 10 → 20 → 40 → 60 min, and resets after a clean cycle;
-  * **early resume:** halfway through a cooldown (`cooldown_probe_at`, 5 min into a 10 min pause) the next cycle is allowed **one test request**. If LinkedIn answers, the cooldown is cleared and the cycle carries on ("▶️ resumed early"). If not, the pause doubles and the next test is halfway through that one;
+  * **early resume:** halfway through a cooldown (`cooldown_probe_at`, 5 min into a 10 min pause) the next cycle is allowed **one test request**. If LinkedIn answers, the pause ends and the cycle carries on ("▶️ resumed early"); the pause length only resets after a fully clean cycle, so a 429 right after the test still doubles the next pause. If not, the pause doubles and the next test is halfway through that one;
   * `SCAN_EVERY_MINUTES` can't go below 2. **"Every second" isn't possible:** LinkedIn would block the server's IP within minutes. Every 5 min, newest first, gets alerts out a few minutes after posting.
 
 ---
