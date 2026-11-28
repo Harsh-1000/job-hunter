@@ -275,9 +275,7 @@
         si.className = "signin" + (when ? " ok" : "");
         if (when) si.textContent = "🔐 Signed in (saved " + when + ")";
         else {
-          si.appendChild(document.createTextNode("🔑 Not signed in yet. On the server run "));
-          var c = document.createElement("code"); c.textContent = "jobhunter connect " + key; si.appendChild(c);
-          si.appendChild(document.createTextNode(": you log in on the real site, the bot never sees your password."));
+          si.textContent = "🔑 Not signed in yet: send /signin in the bot. You log in on the real site; the bot never sees your password.";
         }
         wrap.appendChild(si);
       }
