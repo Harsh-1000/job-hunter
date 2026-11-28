@@ -9,6 +9,8 @@ deliveries  one row per (user, job): waiting -> [ai_wait] -> pending -> sent -> 
 ai_verdicts Claude's verdict per (job, resume hash): each job is judged once per resume
 ai_prepared ✍️ Prepare kits (cover note, screening answers) per (user, job)
 messages    message IDs in each chat, so "Clear chat" can delete them
+world_jobs  🌍 Worldwide jobs from public job boards (app/world.py), with Claude's (or the rules') verdict
+world_deliveries 🌍 which worldwide job went to which user: pending -> sent / hidden
 cycles      one row per scheduled scan cycle (for "Is it working?", the watchdog and the daily report)
 """
 from __future__ import annotations
@@ -75,6 +77,15 @@ CREATE INDEX IF NOT EXISTS questions_user ON questions(user_id, status);
 CREATE TABLE IF NOT EXISTS ai_prepared (
     user_id INTEGER NOT NULL, job_id TEXT NOT NULL, kit TEXT NOT NULL, ts TEXT NOT NULL,
     PRIMARY KEY (user_id, job_id)
+);
+CREATE TABLE IF NOT EXISTS world_jobs (
+    uid TEXT PRIMARY KEY, source TEXT NOT NULL, company TEXT, title TEXT NOT NULL, location TEXT,
+    remote INTEGER, url TEXT, description TEXT, posted_at TEXT, first_seen TEXT NOT NULL,
+    verdict TEXT, judged_at TEXT
+);
+CREATE TABLE IF NOT EXISTS world_deliveries (
+    user_id INTEGER NOT NULL, uid TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL, message_id INTEGER, PRIMARY KEY (user_id, uid)
 );
 CREATE TABLE IF NOT EXISTS ai_verdicts (
     job_id TEXT NOT NULL, phash TEXT NOT NULL, verdict TEXT NOT NULL, ts TEXT NOT NULL,
@@ -202,6 +213,8 @@ def delete_user(user_id: int) -> None:
         c.execute("DELETE FROM user_queries WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM ai_prepared WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM questions WHERE user_id=?", (user_id,))
+        c.execute("DELETE FROM world_deliveries WHERE user_id=?", (user_id,))
+        c.execute("DELETE FROM meta WHERE key=?", (f"world_since:{user_id}",))
         c.execute("DELETE FROM users WHERE id=?", (user_id,))
         if row:
             c.execute("DELETE FROM messages WHERE chat_id=?", (row["chat_id"],))
@@ -384,6 +397,9 @@ def prune(job_days: int = 30, seen_days: int = 35) -> None:
         c.execute("DELETE FROM ai_verdicts WHERE ts < ?", (cut,))
         c.execute("DELETE FROM ai_prepared WHERE ts < ?", (cut,))
         c.execute("DELETE FROM questions WHERE ts < ? AND status IN ('answered','skipped')", (cut,))
+        c.execute("DELETE FROM world_deliveries WHERE created_at < ?", (cut,))
+        c.execute("DELETE FROM world_jobs WHERE first_seen < ? AND uid NOT IN (SELECT uid FROM world_deliveries)",
+                  (cut,))
 
 
 # ---------------- Claude verdicts ----------------
@@ -520,3 +536,80 @@ def close_question(qid: int, answer: str | None) -> None:
     with conn() as c:
         c.execute("UPDATE questions SET status=?, answer=? WHERE id=?",
                   ("answered" if answer else "skipped", answer, qid))
+
+
+# ---------------- 🌍 Worldwide (app/world.py) ----------------
+
+def world_add_jobs(jobs: Iterable[dict]) -> int:
+    """New jobs only; a job already stored keeps its verdict."""
+    t = iso()
+    with conn() as c:
+        cur = c.executemany(
+            """INSERT OR IGNORE INTO world_jobs (uid, source, company, title, location, remote, url, description,
+                                                 posted_at, first_seen)
+               VALUES (:uid, :source, :company, :title, :location, :remote, :url, :description, :posted_at, :t)""",
+            [{**j, "remote": None if j.get("remote") is None else int(bool(j["remote"])), "t": t} for j in jobs])
+        return cur.rowcount
+
+
+def world_get(uid: str) -> sqlite3.Row | None:
+    with conn() as c:
+        return c.execute("SELECT rowid, * FROM world_jobs WHERE uid=?", (uid,)).fetchone()
+
+
+def world_get_by_rowid(rowid: int) -> sqlite3.Row | None:
+    with conn() as c:
+        return c.execute("SELECT rowid, * FROM world_jobs WHERE rowid=?", (rowid,)).fetchone()
+
+
+def world_unjudged(limit: int, older_than: str | None = None) -> list[sqlite3.Row]:
+    q = "SELECT rowid, * FROM world_jobs WHERE verdict IS NULL"
+    args: list = []
+    if older_than:
+        q += " AND first_seen <= ?"
+        args.append(older_than)
+    with conn() as c:
+        return c.execute(q + " ORDER BY first_seen, rowid LIMIT ?", (*args, limit)).fetchall()
+
+
+def world_set_verdict(uid: str, verdict: dict) -> None:
+    with conn() as c:
+        c.execute("UPDATE world_jobs SET verdict=?, judged_at=? WHERE uid=?", (json.dumps(verdict), iso(), uid))
+
+
+def world_judged_since(since: str) -> list[sqlite3.Row]:
+    with conn() as c:
+        return c.execute("SELECT rowid, * FROM world_jobs WHERE verdict IS NOT NULL AND first_seen >= ? "
+                         "ORDER BY first_seen", (since,)).fetchall()
+
+
+def world_queue(user_id: int, uid: str) -> int:
+    with conn() as c:
+        return c.execute("INSERT OR IGNORE INTO world_deliveries (user_id, uid, status, created_at) "
+                         "VALUES (?,?, 'pending', ?)", (user_id, uid, iso())).rowcount
+
+
+def world_pending(user_id: int, limit: int) -> list[sqlite3.Row]:
+    with conn() as c:
+        return c.execute("""SELECT w.rowid, w.*, d.status FROM world_deliveries d JOIN world_jobs w ON w.uid=d.uid
+                            WHERE d.user_id=? AND d.status='pending' ORDER BY d.created_at, w.rowid LIMIT ?""",
+                         (user_id, limit)).fetchall()
+
+
+def world_mark(user_id: int, uid: str, status: str, message_id: int | None = None) -> None:
+    with conn() as c:
+        if message_id is None:
+            c.execute("UPDATE world_deliveries SET status=? WHERE user_id=? AND uid=?", (status, user_id, uid))
+        else:
+            c.execute("UPDATE world_deliveries SET status=?, message_id=? WHERE user_id=? AND uid=?",
+                      (status, message_id, user_id, uid))
+
+
+def world_stats(user_id: int) -> dict:
+    with conn() as c:
+        rows = c.execute("SELECT status, COUNT(*) n FROM world_deliveries WHERE user_id=? GROUP BY status",
+                         (user_id,)).fetchall()
+        total = c.execute("SELECT COUNT(*) FROM world_jobs").fetchone()[0]
+    out = {r["status"]: r["n"] for r in rows}
+    out["jobs"] = total
+    return out

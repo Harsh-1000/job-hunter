@@ -80,6 +80,10 @@ class Filters:
     quiet_end: int | None = None
     daily_report: bool = True              # 9:00 "still hunting" summary of the last 24 h
     ai_judge: bool = True                  # let Claude judge the fit (when the admin allowed AI for you)
+    # 🌍 Worldwide (separate feature, app/world.py): AI / backend jobs for 0–2 years, from anywhere
+    world_scan: bool = False
+    world_roles: list[str] = field(default_factory=lambda: ["ai", "backend"])
+    world_where: str = "open"              # open / remote / any (see world.WHERE)
 
     # ---- (de)serialisation ----
     def to_json(self) -> str:

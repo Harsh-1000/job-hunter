@@ -19,6 +19,7 @@ from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, Con
 from . import ai as ai_mod
 from . import apply_profile as ap
 from . import db, referral, signin, storage, ui
+from . import world as world_mod
 from .apply_sites import SITES, login_sites
 from .config import settings
 from .timefmt import local_time
@@ -1016,7 +1017,7 @@ async def cmd_scan(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> None
     if _lock(ctx.application).locked():
         return await reply(update, ctx, "🔄 A scan is already running — new jobs will arrive in a moment.")
     db.update_user(user["id"], last_manual_scan=db.iso())
-    msg = await reply(update, ctx, f"🔍 Searching LinkedIn for {len(f.keywords) * len(f.locations)} searches… "
+    msg = await reply(update, ctx, f"🔍 Running {len(queries_for(f))} LinkedIn searches… "
                                    "(requests are spaced out to avoid being blocked, ~1–3 min)")
     res = await run_cycle(ctx.application, only_user=user["id"])
     s = db.user_stats(user["id"])
@@ -1252,6 +1253,118 @@ async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
     log.error("handler error", exc_info=ctx.error)
 
 
+# =============== 🌍 Worldwide (separate from the LinkedIn scanner; app/world.py) ===============
+
+WORLD_JOB = "world-scan"
+
+
+def _world_lock(app: Application) -> asyncio.Lock:
+    return app.bot_data.setdefault("world_lock", asyncio.Lock())
+
+
+def _world_screen(user) -> tuple[str, object]:
+    f, _ = load(user["id"])
+    missing = None
+    if user["is_admin"]:
+        missing = [f"{k}:{t}" for k, t, _ in world_mod.boards() if db.get_meta(f"world_missing:{k}:{t}")]
+    text = ui.world_text(f, db.world_stats(user["id"]), db.get_meta("world_last_cycle"),
+                         db.get_meta("world_last_summary"), missing)
+    return text, ui.world_kb(f)
+
+
+def _save_world(user_id: int, f: Filters) -> None:
+    """World settings only: saved without re-scoring the LinkedIn queue (that feature is left untouched)."""
+    db.update_user(user_id, filters=f.to_json())
+
+
+@active_only
+async def cmd_world(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> None:
+    text, kb = _world_screen(user)
+    await reply(update, ctx, text, reply_markup=kb)
+
+
+@active_only
+async def on_world_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> None:
+    q = update.callback_query
+    parts = (q.data or "").split(":")
+    kind = parts[1] if len(parts) > 1 else ""
+    arg = parts[2] if len(parts) > 2 else ""
+    if kind in ("h", "u") and arg.isdigit():          # 🙈 Not for me / ↩️ Undo on an alert
+        row = db.world_get_by_rowid(int(arg))
+        if not row:
+            return await q.answer("That job is gone.")
+        hidden = kind == "h"
+        db.world_mark(user["id"], row["uid"], "hidden" if hidden else "sent")
+        await q.answer("Hidden" if hidden else "Back")
+        try:
+            await q.edit_message_reply_markup(ui.world_job_kb(row, hidden=hidden))
+        except TelegramError:
+            pass
+        return
+    f, _ = load(user["id"])
+    note = ""
+    if kind == "t":
+        f.world_scan = not f.world_scan
+        if f.world_scan:
+            db.set_meta(f"world_since:{user['id']}", db.iso())
+            note = "🌍 On: the first worldwide jobs arrive within the next check (about 30 min)."
+        else:
+            note = "🌍 Off. Your LinkedIn alerts are not affected."
+    elif kind == "r" and arg in world_mod.ROLES:
+        roles = [r for r in f.world_roles if r != arg] if arg in f.world_roles else f.world_roles + [arg]
+        if not roles:
+            return await q.answer("Keep at least one role.", show_alert=True)
+        f.world_roles = [r for r in world_mod.ROLES if r in roles]
+    elif kind == "w" and arg in world_mod.WHERE:
+        f.world_where = arg
+    else:
+        return await q.answer()
+    _save_world(user["id"], f)
+    await q.answer(note[:190] if note else "Saved")
+    text, kb = _world_screen(db.get_user(user["id"]))
+    await _edit(q, text, kb)
+    if kind == "t" and f.world_scan and not _world_lock(ctx.application).locked():
+        ctx.application.create_task(world_cycle_now(ctx.application))
+
+
+async def world_cycle_now(app: Application) -> None:
+    if _world_lock(app).locked():
+        return
+    async with _world_lock(app):
+        try:
+            await world_mod.WorldScanner().run()
+        except Exception:
+            log.exception("world cycle crashed")
+    await world_deliver(app)
+
+
+async def world_job(ctx: ContextTypes.DEFAULT_TYPE) -> None:
+    await world_cycle_now(ctx.application)
+
+
+async def world_deliver(app: Application) -> int:
+    """Send queued worldwide jobs (own queue, shares only the send lock with the LinkedIn alerts)."""
+    total = 0
+    hour = datetime.now(ZoneInfo(settings.timezone)).hour
+    async with _send_lock(app):
+        for u, f in world_mod.world_users():
+            if f.in_quiet_hours(hour):
+                continue
+            for row in db.world_pending(u["id"], world_mod.SEND_PER_CYCLE):
+                try:
+                    msg = await send(app.bot, u["chat_id"], ui.world_job_text(row), kind="job",
+                                     reply_markup=ui.world_job_kb(row))
+                except Forbidden:
+                    break
+                except TelegramError as err:
+                    log.warning("world send to %s failed: %s", u["id"], err)
+                    break
+                db.world_mark(u["id"], row["uid"], "sent", msg.message_id)
+                total += 1
+                await asyncio.sleep(0.4)
+    return total
+
+
 # =============== wiring ===============
 
 COMMANDS = [
@@ -1259,6 +1372,7 @@ COMMANDS = [
     ("form", "📝 Application form (fill once, choose auto-apply sites)"),
     ("answers", "🗂 Saved answers to job-form questions"),
     ("signin", "🔐 Sign in to Naukri / Indeed / Wellfound / GFG"),
+    ("world", "🌍 Worldwide AI / backend jobs, 0–2 years"),
     ("scan", "🔍 Search LinkedIn now"), ("filters", "⚙️ All filters"), ("resume", "📄 Your resume"),
     ("titles", "🔎 Add / remove job titles"), ("addtitle", "➕ Add job titles"), ("location", "📍 Set locations"), ("threshold", "🎯 Min match %"),
     ("years", "👤 Your years of experience"), ("saved", "⭐ Saved & applied jobs"),
@@ -1285,6 +1399,8 @@ async def post_init(app: Application) -> None:
     jq.run_repeating(prune_job, interval=timedelta(hours=6), first=600, name="prune")
     jq.run_repeating(log_cleanup_job, interval=timedelta(hours=1), first=60, name="log-cleanup")
     jq.run_repeating(watchdog_job, interval=timedelta(minutes=5), first=300, name="watchdog")
+    jq.run_repeating(world_job, interval=timedelta(minutes=settings.world_every_minutes), first=120, name=WORLD_JOB,
+                     job_kwargs={"misfire_grace_time": 120, "coalesce": True, "max_instances": 1})
     jq.run_daily(daily_report_job, time=dtime(9, 0, tzinfo=ZoneInfo(settings.timezone)), name="daily-report")
     app.bot_data["started_at"] = time.time()
     log.info("Job Hunter started: scanning every %s min", settings.scan_every_minutes)
@@ -1337,6 +1453,8 @@ def build() -> Application:
     app.add_handler(CallbackQueryHandler(on_referral_button, pattern=r"^ref:"))
     app.add_handler(CallbackQueryHandler(on_prepare_button, pattern=r"^prep:", block=False))
     app.add_handler(CallbackQueryHandler(on_answer_button, pattern=r"^ans:"))
+    app.add_handler(CommandHandler(["world", "worldwide", "global"], cmd_world, filters=private))
+    app.add_handler(CallbackQueryHandler(on_world_button, pattern=r"^w:"))
     app.add_handler(CommandHandler(["signin", "connect", "login"], cmd_signin, filters=private))
     app.add_handler(CallbackQueryHandler(on_signin_button, pattern=r"^si:"))
     app.add_handler(CallbackQueryHandler(on_signout_button, pattern=r"^so:"))

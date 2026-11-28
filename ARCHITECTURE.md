@@ -349,6 +349,38 @@ max 25):
 * The kit is cached in `ai_prepared(user_id, job_id)`.
 * `ui.prep_messages` splits it into messages of ≤ 3800 characters and never splits a copy block.
 
+### 🌍 Worldwide (`app/world.py`): a separate feature, off by default
+
+AI and backend engineer jobs for **0–2 years** of experience, from anywhere. It runs **next to** the LinkedIn
+scanner and shares nothing with it except the Telegram send lock and the Claude worker: own tables
+(`world_jobs`, `world_deliveries`), own schedule (`WORLD_SCAN_EVERY_MINUTES`, default 30), own alerts
+(🌍 header, `w:` buttons). Its settings (`Filters.world_scan / world_roles / world_where`) are saved without
+re-scoring the LinkedIn queue. Each user turns it on in `/world`.
+
+* **Sources (public job APIs only; no logins, no page scraping, no proxies):**
+  * company job boards on Greenhouse (`boards-api.greenhouse.io/v1/boards/<t>/jobs`), Lever
+    (`api.lever.co/v0/postings/<t>`) and Ashby (`api.ashbyhq.com/posting-api/job-board/<t>`): a seed list of ~45
+    tech / AI companies in `world.BOARDS`, plus `WORLD_BOARDS=greenhouse:x,lever:y` in `.env`. Each board is read
+    every 3 h. A board that answers 404 is skipped for 7 days and listed for admins in `/world`.
+  * Remotive (every 6 h, their limit is ~4 a day), Remote OK and Arbeitnow (every 2 h). Alerts link back to
+    them and name them ("via Remote OK"), as their terms ask.
+  * At most 15 requests a cycle, 1.5 s apart, with an honest `User-Agent`.
+* **Cheap first pass (no Claude):** `title_role()` keeps engineering titles that look AI/ML/LLM or
+  backend/software/platform, and drops senior / staff / lead / manager / architect / III / intern. Posts older
+  than 14 days are dropped.
+* **Claude reads each new job** (`POST /world` on the worker, 6 jobs per call, no tools, JSON schema): role
+  (ai / backend / other), `min_years`, `entry_level_ok` for 0–2 years, where (remote_global / remote_region /
+  onsite), `open_to_india`, `visa` sponsorship, score 0–100 and one line why. One verdict per job, shared by
+  every user. At most 3 calls a cycle, so the LinkedIn judge keeps priority on the shared hourly budget.
+  Answers are validated (`clean_verdict`); a mangled one is decided by the rules.
+* **Rules fallback** (`rule_verdict`): when Claude is off, or a job waited 2 h, years are read with a regex,
+  visa / region wording is matched, and unknown stays unknown. Alerts say "⚙️ Rule match" instead of
+  "✅ Reviewed by Claude".
+* **Per user** (`fits_user`): the role is one of theirs, the level fits 0–2 years, Claude's score is ≥ 50, and
+  "Where" is either *open* (default: remote open to India, an Indian office, or visa sponsorship), *remote*
+  (remote open to India only) or *any*. Switching on back-fills the last day. At most 5 alerts per user per cycle;
+  quiet hours apply.
+
 ## 6. Resume handling & the per-user folder
 
 **Parsing** (`app/resume.py`, all local, nothing is sent anywhere):
@@ -388,6 +420,8 @@ data/users/<telegram_user_id>/      0700
 | `meta` | `key` | cooldown, last cycle summary, `alert_open` (watchdog) |
 | `cycles` | — | one row per scheduled scan: ts, searches, listings, new_jobs, matched, error (kept 2 days) |
 | `ai_verdicts` | (`job_id`, `phash`) | Claude's verdict JSON per job + resume hash (kept 30 days) |
+| `world_jobs` | `uid` (`source:board:id`) | 🌍 worldwide posts from public job boards + the verdict JSON (Claude or rules), kept 30 days |
+| `world_deliveries` | (`user_id`, `uid`) | 🌍 which worldwide job went to whom: pending → sent / hidden |
 | `ai_prepared` | (`user_id`, `job_id`) | ✍️ Prepare kit JSON (kept 30 days, deleted with the user) |
 
 **Pruning** (every 12 h): deliveries older than 30 days are removed, except applied and saved ones. So are unreferenced jobs older than 30 days, search history older than 35 days, and message IDs older than 3 days.
@@ -496,6 +530,7 @@ jobhunter connections [id] · jobhunter disconnect <site> [id]
 | `test_linkedin.py` | HTML parsing on saved real pages, params sent, 429 back-off / give-up, last page |
 | `test_db.py` | users, deliveries, duplicates, 48 h message window, pruning |
 | `test_scanner.py` | full cycles, shared searches, single detail fetch, paging, back-fill, duplicates, pause, rate-limit cooldown & recovery, re-evaluation |
+| `test_world.py` | 🌍 title pre-filter, all six parsers (and junk), timestamps, extra boards from env, rule and Claude verdict validation, per-user "where" / roles, cycle: Claude decides, bad answer → rules, busy → wait → rules, call cap, missing board skipped a week, per-user queues, LinkedIn tables untouched, delete/prune; AI client + worker route; bot screen, toggles (no LinkedIn re-score), alerts, hide/undo |
 | `test_or_search.py` | OR syntax and quoting, groups of 4, 7 keywords → 2 searches, `KEYWORDS_PER_SEARCH=1` = old behaviour, unchanged key for one keyword, per-job "via" keyword, shared OR search, back-fill tagged by keyword |
 | `test_referral.py` | every message is job-specific, the note stays ≤ 200 chars even with huge titles, no-resume fallback, name parsing, people-search links, handler + isolation |
 | (locations) | `test_skills_filters.py::test_normalize_location`: Delhi NCR → New Delhi string, aliases, pass-through |

@@ -158,6 +158,17 @@ class AIClient:
             self.last_error = "invalid answer"
         return kit
 
+    async def world(self, jobs: list[dict]) -> dict | None:
+        """🌍 One batch of worldwide jobs -> {job id: raw verdict}. None if Claude couldn't answer.
+        Each verdict is validated by world.clean_verdict before use."""
+        self.last_error = ""
+        out = await self._post("/world", {"jobs": jobs, "max_years": 2}, "jobs")
+        if not isinstance(out, list):
+            if not self.last_error:
+                self.last_error = "invalid answer"
+            return None
+        return {str(v.get("id")): v for v in out if isinstance(v, dict) and v.get("id") is not None}
+
     async def referral(self, body: dict) -> dict | None:
         """🤝 Claude-written referral messages to one named person."""
         ref = parse_referral(await self._post("/referral", body, "referral"))

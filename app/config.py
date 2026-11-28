@@ -62,6 +62,9 @@ class Settings:
     # remote sign-in service (login container) and its public address (Tailscale Funnel / any HTTPS tunnel)
     login_api: str = os.getenv("LOGIN_API", "")
     signin_public_url: str = os.getenv("SIGNIN_PUBLIC_URL", "")
+    # 🌍 Worldwide (app/world.py): how often it runs, and extra company boards ("greenhouse:x,lever:y,ashby:z")
+    world_every_minutes: float = max(10.0, _float("WORLD_SCAN_EVERY_MINUTES", 30))
+    world_boards: str = os.getenv("WORLD_BOARDS", "")
     form_url: str = os.getenv("FORM_URL", "https://harsh-1000.github.io/job-hunter/apply-form/").strip()
 
     @property

@@ -54,6 +54,7 @@ I watch LinkedIn for new jobs that fit <b>your</b> resume and send them the mome
 /form – 📝 application form (fill once; choose auto-apply sites)
 /signin – 🔐 sign in to Naukri / Indeed / Wellfound / GFG (for auto-apply)
 /answers – 🗂 your saved answers to job-form questions (Claude asks you once)
+/world – 🌍 worldwide AI / backend jobs for 0–2 years (separate from LinkedIn, off until you turn it on)
 🤖 Claude judges the fit when your admin allowed it (⚙️ Filters → 🤖 to switch off)
 /status – stats · /pause – pause or resume alerts
 /clear – clear this chat · /deleteme – delete all your data
@@ -692,3 +693,87 @@ def insights_text(rows) -> str:
         lines.append("\n🏢 <b>Most active companies</b>: " + e(", ".join(f"{c} ({n})" for c, n in
                                                                       companies.most_common(5))))
     return "\n".join(lines)
+
+
+# ---------- 🌍 Worldwide (app/world.py) ----------
+
+def _world_where_line(v: dict) -> str:
+    where = {"remote_global": "🏠 Remote, anywhere", "remote_region": "🏠 Remote (some regions)",
+             "onsite": "🏢 On-site / hybrid"}.get(v.get("where"), "")
+    bits = [where] if where else []
+    if v.get("open_to_india") == "yes":
+        bits.append("open to India 🇮🇳")
+    elif v.get("open_to_india") == "no":
+        bits.append("not open to India")
+    if v.get("visa") == "yes":
+        bits.append("🛂 visa sponsorship")
+    elif v.get("visa") == "no":
+        bits.append("no visa sponsorship")
+    return " · ".join(bits)
+
+
+def world_job_text(row) -> str:
+    from .world import ROLES, SOURCE_NAMES
+    v = json.loads(row["verdict"] or "{}")
+    by_claude = v.get("by") == "claude"
+    head = "🌍 <b>Worldwide</b> · " + ("✅ <b>Reviewed by Claude</b>" if by_claude else "⚙️ <b>Rule match</b>")
+    lines = [head, "", f"<b>{e(row['title'])}</b>", f"🏢 {e(row['company'] or '?')}"
+             + (f" · 📍 {e(row['location'][:120])}" if row["location"] else "")]
+    w = _world_where_line(v)
+    if w:
+        lines.append(w)
+    level = ROLES.get(v.get("role"), "")
+    if v.get("min_years") is not None:
+        level += f" · asks {v['min_years']:g}+ yrs"
+    elif v.get("entry_level_ok"):
+        level += " · no years stated"
+    if level:
+        lines.append(level)
+    if by_claude:
+        lines.append(f"🤖 {v.get('score', 0)}%" + (f" · {e(v['why'])}" if v.get("why") else ""))
+    if row["posted_at"]:
+        lines.append(f"🕒 Posted {local_time(row['posted_at'])}")
+    lines.append(f"<i>via {e(SOURCE_NAMES.get(row['source'], row['source']))}</i>")
+    return "\n".join(lines)
+
+
+def world_job_kb(row, hidden: bool = False) -> InlineKeyboardMarkup:
+    rows = []
+    if row["url"]:
+        rows.append([B("🔗 Open & apply", url=row["url"])])
+    rows.append([B("↩️ Undo" if hidden else "🙈 Not for me", callback_data=f"w:{'u' if hidden else 'h'}:{row['rowid']}")])
+    return InlineKeyboardMarkup(rows)
+
+
+def world_text(f: Filters, stats: dict, last: str, summary_line: str, missing: list[str] | None = None) -> str:
+    from .world import MAX_YEARS, ROLES, WHERE
+    state = "🟢 <b>On</b>" if f.world_scan else "⚪️ <b>Off</b>"
+    roles = ", ".join(ROLES[r] for r in f.world_roles if r in ROLES) or "none"
+    lines = [
+        "🌍 <b>Worldwide jobs</b>",
+        f"AI and backend engineer jobs for <b>0–{MAX_YEARS} years</b> of experience, from company job boards "
+        "(Greenhouse, Lever, Ashby) and remote job sites around the world. Claude reads every post: the level it "
+        "really asks for, remote or on-site, open to India, visa sponsorship.",
+        "<i>Separate from your LinkedIn alerts: those keep working exactly as before.</i>",
+        "",
+        f"Status: {state}",
+        f"Roles: {roles}",
+        f"Where: {WHERE.get(f.world_where, WHERE['open'])}",
+    ]
+    if f.world_scan:
+        lines += ["", f"📬 Sent {stats.get('sent', 0)} · ⏳ queued {stats.get('pending', 0)} · "
+                      f"🙈 hidden {stats.get('hidden', 0)}"]
+        if last:
+            lines.append(f"🔄 Last check {local_time(last)}: {e(summary_line)}")
+    if missing:
+        lines += ["", f"<i>Admin: {len(missing)} board(s) not found, skipped for a week: {e(', '.join(missing[:8]))}</i>"]
+    return "\n".join(lines)
+
+
+def world_kb(f: Filters) -> InlineKeyboardMarkup:
+    from .world import ROLES, WHERE
+    rows = [[B("⏸ Turn off" if f.world_scan else "▶️ Turn on", callback_data="w:t")]]
+    rows.append([B(("✅ " if r in f.world_roles else "▫️ ") + label, callback_data=f"w:r:{r}") for r, label in ROLES.items()])
+    for key, label in WHERE.items():
+        rows.append([B(("🔘 " if f.world_where == key else "⚪️ ") + label, callback_data=f"w:w:{key}")])
+    return InlineKeyboardMarkup(rows)
