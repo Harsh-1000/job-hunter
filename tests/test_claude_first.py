@@ -218,7 +218,7 @@ def test_referral_falls_back_to_templates_when_claude_fails(ai_on, monkeypatch):
     b = FakeBot()
     run(bot.on_referral_button(make_update(uid=1, data="ref:1"), make_ctx(b)))
     t = b.sent[-1].text
-    assert "couldn't write them" in t and "offline" in t and "Connection request note" in t
+    assert "unavailable right now" in t and "ConnectError" not in t and "Connection request note" in t
 
 
 def test_referral_without_ai_uses_templates_and_no_call(ai_on, monkeypatch):
@@ -387,10 +387,12 @@ def test_form_shows_sign_in_status(ai_on):
     page = ROOT / "docs" / "apply-form" / "index.html"
     if page.exists():
         html = page.read_text()
-        assert "data.signed_in" in html and "jobhunter connect " in html and "never sees your password" in html
+        assert "data.signed_in" in html and "send /signin" in html and "never sees your password" in html
+        assert "jobhunter" not in html.split("<script>")[-1]           # no server commands shown to users
     prof = ap.from_form({**FORM, "sites": {"naukri": "ask", "indeed": "ask"}})[0]
     t = ui.apply_profile_text(prof, ["naukri", "indeed"], {"naukri": {"saved": "2026-11-28"}})
-    assert "Signed in: Naukri" in t and "jobhunter connect indeed" in t and "connect naukri" not in t
+    assert "Signed in: Naukri" in t and "Indeed" in t.split("Sign in once")[1] and "/signin" in t
+    assert "jobhunter" not in t
 
 
 # ---------------- extra form fields ----------------

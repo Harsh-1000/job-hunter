@@ -207,7 +207,7 @@ def test_web_app_data_saved():
     saved = storage.load_apply_profile(1)
     assert saved["expected_ctc_lpa"] == 18.5 and saved["sites"]["greenhouse"] == "auto"
     t = b.sent[-1].text
-    assert "saved" in t and "Greenhouse" in t and "Auto" in t and "Naukri" in t and "jobhunter connect naukri" in t
+    assert "saved" in t and "Greenhouse" in t and "Auto" in t and "Naukri" in t and "/signin" in t and "jobhunter" not in t
     assert "never sees your password" in t
     assert b.sent[-1].kw["reply_markup"] is ui.MAIN_KB
 
@@ -317,7 +317,8 @@ def test_prepare_failure_message(ai_on, monkeypatch):
     b = FakeBot()
     run(bot.on_prepare_button(make_update(uid=1, data="prep:1"), make_ctx(b)))
     b.sent[-1].edit_text.assert_called_once()
-    assert "offline" in b.sent[-1].edit_text.call_args.args[0] and db.get_prepared(1, "1") is None
+    msg = b.sent[-1].edit_text.call_args.args[0]
+    assert "unavailable right now" in msg and "ConnectError" not in msg and db.get_prepared(1, "1") is None
 
 
 def test_job_keyboard_has_prepare():

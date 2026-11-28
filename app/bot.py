@@ -21,6 +21,7 @@ from . import apply_profile as ap
 from . import db, referral, signin, storage, ui
 from .apply_sites import SITES, login_sites
 from .config import settings
+from .timefmt import local_time
 from .filters import (MAX_KEYWORDS, MAX_LOCATIONS, POSTED, SENIOR_WORDS, Filters, location_label,
                       normalize_location, parse_applicants, parse_list,
                       parse_quiet_hours, parse_threshold, parse_years)
@@ -622,8 +623,8 @@ async def on_referral_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE, use
             pass
         if ai_ref:
             return await reply(update, ctx, ui.ai_referral_text(ai_ref, row["title"], row["company"]), reply_markup=kb)
-        note = f"⚠️ <i>Claude couldn't write them right now ({e(client.last_error or 'unavailable')}), " \
-               "so here are the standard ones.</i>\n\n"
+        log.info("referral by Claude failed for %s: %s", user["id"], client.last_error)
+        note = f"⚠️ <i>{e(ui.ai_error_text(client.last_error))}, so here are the standard messages.</i>\n\n"
     await reply(update, ctx, note + ui.referral_text(ref, row["title"], row["company"]), reply_markup=kb)
 
 
@@ -661,8 +662,8 @@ async def on_prepare_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user
             await client.close()
             busy.discard(job_id)
         if not kit:
-            why = client.last_error or "unavailable"
-            return await msg.edit_text(f"⚠️ Claude couldn't write it right now ({e(why)}). Try again in a few "
+            log.info("prepare failed for %s: %s", user["id"], client.last_error)
+            return await msg.edit_text(f"⚠️ {e(ui.ai_error_text(client.last_error))}. Try again in a few "
                                        "minutes, or use 🤝 Referral message.", parse_mode=ParseMode.HTML)
         db.put_prepared(user["id"], job_id, kit)
         try:
@@ -692,7 +693,7 @@ async def cmd_signin(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> No
         return await reply(update, ctx, "🔐 Site sign-in is for auto-apply, which uses Claude: ask the admin to turn "
                                         "Claude on for you first.")
     if not signin.SigninClient().enabled:
-        return await reply(update, ctx, ui.signin_off_text())
+        return await reply(update, ctx, ui.signin_off_text(bool(user["is_admin"])))
     await reply(update, ctx, ui.signin_text(storage.session_status(user["id"])),
                 reply_markup=ui.signin_kb(login_sites(), storage.session_status(user["id"])))
 
@@ -852,11 +853,11 @@ async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> No
     lines = [
         f"<b>📊 Status</b> — {'⏸ paused' if user['paused'] else '▶️ active'}",
         f"🔁 Scans every {settings.scan_every_minutes:g} min"
-        + (f" · next at {nxt.next_t.astimezone(ZoneInfo(settings.timezone)):%H:%M}" if nxt and nxt.next_t else ""),
+        + (f" · next at {local_time(nxt.next_t)}" if nxt and nxt.next_t else ""),
         f"🕘 Last scan: {e(db.get_meta('last_cycle_at', 'never'))} — {e(db.get_meta('last_cycle', '-'))}",
     ]
     if cooldown:
-        lines.append(f"🐢 LinkedIn rate limit: waiting until {cooldown} UTC")
+        lines.append(f"🐢 LinkedIn rate limit: waiting until {local_time(cooldown)}")
     lines += [
         "",
         f"📬 Sent today: {s.get('sent_today', 0)} · total {sum(s.get(k, 0) for k in db.SHOWN)}",
@@ -984,7 +985,7 @@ async def run_cycle(app: Application, only_user: int | None = None):
     async with _lock(app):
         res = await Scanner().run(only_user=only_user)
         if only_user is None:
-            db.set_meta("last_cycle_at", datetime.now(ZoneInfo(settings.timezone)).strftime("%d %b %H:%M"))
+            db.set_meta("last_cycle_at", local_time(db.iso()))
             db.set_meta("last_cycle", res.summary())
             db.record_cycle(res)
     await deliver_all(app)
@@ -1133,7 +1134,7 @@ def watchdog_problem(app) -> str:
     """'' when healthy, else a short description of what's wrong."""
     h = health_state(app)
     if h["cooldown"]:
-        return f"LinkedIn rate-limited the scanner; paused until {h['cooldown']} UTC"
+        return f"LinkedIn rate-limited the scanner; paused until {local_time(h['cooldown'])}"
     limit = max(15.0, 4 * settings.scan_every_minutes)
     if h["last_age"] is None:
         return "" if _uptime_min(app) <= limit else f"no scan has run since the bot started {_uptime_min(app):.0f} min ago"

@@ -11,6 +11,7 @@ from telegram import InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup, 
 
 from .filters import EXPERIENCE_LEVELS, JOB_TYPES, POSTED, WORK_TYPES, Filters, summary
 from .resume import ResumeProfile
+from .timefmt import local_time
 
 e = html.escape
 
@@ -474,7 +475,7 @@ def alive_text(s: dict) -> tuple[str, InlineKeyboardMarkup | None]:
     lines = [VERDICTS[s["verdict"]]]
     kb_rows = []
     if s["verdict"] == "slow":
-        lines.append(f"LinkedIn asked me to slow down — back at full speed at {e(s['cooldown'])} UTC."
+        lines.append(f"LinkedIn asked me to slow down — back at full speed at {e(local_time(s['cooldown']))}."
                      if s["cooldown"] else f"Last scan had a problem: {e(s['error'])}. Retrying automatically.")
     if s["paused"]:
         lines.append("\n⏸ <b>But your alerts are paused</b> — I'm not searching for you.")
@@ -574,9 +575,8 @@ def apply_profile_text(p, login_sites: list[str], signed_in: dict | None = None)
             lines.append("\n🔐 Signed in: " + e(", ".join(SITES[k]["label"] for k in done)))
         if todo:
             lines.append("\n🔑 <b>Sign in once</b> to: " + e(", ".join(SITES[k]["label"] for k in todo)) + ".\n"
-                         "On the server run " + ", ".join(f"<code>jobhunter connect {k}</code>" for k in todo)
-                         + ": Chrome opens the real site, you log in there yourself (OTP / CAPTCHA too), "
-                           "and only that site's sign-in is saved. The bot never sees your password.")
+                         "Send /signin: the site's real login page opens on your phone, you log in there yourself "
+                         "(OTP / CAPTCHA too), and only that site's sign-in is saved. The bot never sees your password.")
     else:
         lines.append("\n🤖 Auto-apply: off for every site (you can still use ✍️ Prepare on any job).")
     if p.missing():
@@ -618,10 +618,21 @@ def signin_link_text(label: str) -> str:
             "<i>The link works once, for 10 minutes, and only for this site. Don't forward it.</i>")
 
 
-def signin_off_text() -> str:
-    return ("🔐 Sign-in from your phone isn't set up on this server yet (the admin runs "
-            "<code>jobhunter tunnel on</code>). Meanwhile the admin can sign in on the server's screen with "
-            "<code>jobhunter connect &lt;site&gt;</code>.")
+def signin_off_text(is_admin: bool = False) -> str:
+    if is_admin:   # only admins see how the server is run
+        return ("🔐 Sign-in from a phone is off: there's no public address yet. On the server run "
+                "<code>jobhunter tunnel on</code>, then <code>docker compose restart job-hunter</code>.")
+    return "🔐 Sign-in from your phone isn't available yet. Please try again later."
+
+
+def ai_error_text(err: str) -> str:
+    """Why Claude couldn't help, in words for users (no server details)."""
+    err = err or ""
+    if "budget" in err:
+        return "Claude is busy right now (hourly limit reached)"
+    if "not logged in" in err or "login" in err:
+        return "Claude isn't connected yet"
+    return "Claude is unavailable right now"
 
 
 # ---------- answer bank ----------

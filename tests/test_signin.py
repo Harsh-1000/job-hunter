@@ -282,7 +282,11 @@ def test_signin_command_gates(signin_on):
     db.update_user(1, is_admin=1)
     object.__setattr__(settings, "signin_public_url", "")
     run(bot.cmd_signin(make_update(uid=1), make_ctx(b)))
-    assert "jobhunter tunnel on" in b.sent[-1].text                # no public address yet
+    assert "jobhunter tunnel on" in b.sent[-1].text                # admin: told how to fix it
+    db.update_user(1, is_admin=0, ai_allowed=1)
+    run(bot.cmd_signin(make_update(uid=1), make_ctx(b)))
+    assert "isn't available yet" in b.sent[-1].text and "jobhunter" not in b.sent[-1].text   # users: no server details
+    db.update_user(1, is_admin=1)
     object.__setattr__(settings, "signin_public_url", "https://black-box.example.ts.net")
     storage.save_session(1, "naukri", [{"name": "a", "value": "b", "domain": ".naukri.com"}])
     run(bot.cmd_signin(make_update(uid=1), make_ctx(b)))

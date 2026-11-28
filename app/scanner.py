@@ -21,6 +21,7 @@ from .filters import LIVE, Filters, Query, queries_for
 from .linkedin import Job, LinkedInClient, RateLimited
 from .matcher import evaluate, excluded_word
 from .resume import ResumeProfile
+from .timefmt import local_time
 
 log = logging.getLogger(__name__)
 
@@ -281,7 +282,7 @@ class Scanner:
         res = CycleResult()
         until = in_cooldown()
         if until:
-            res.skipped = f"LinkedIn asked us to slow down — paused until {until} UTC"
+            res.skipped = f"LinkedIn asked us to slow down — paused until {local_time(until)}"
             await self.ai_review(self._users(only_user), res)   # Claude can still finish what's queued
             return res
         plan, ctx = self._plan(only_user)
