@@ -105,6 +105,17 @@ def too_old(row, f: Filters) -> str:
     return f"posted {row['posted'] or 'too long ago'} (live mode: ≤ {settings.live_max_age_minutes} min)"
 
 
+def by_term(q: Query, job_ids: list[str]) -> dict[str, list[str]]:
+    """Job ids of a (possibly OR-combined) search, grouped by the keyword each title belongs to."""
+    if len(q.keywords) == 1:
+        return {q.keywords[0]: list(job_ids)} if job_ids else {}
+    out: dict[str, list[str]] = {}
+    for jid in job_ids:
+        j = db.get_job(jid)
+        out.setdefault(q.term_for(j["title"] if j else ""), []).append(jid)
+    return out
+
+
 def near_miss(m) -> bool:
     """A keyword reject Claude should still read: under the threshold, or "unrelated" but sharing at least one
     skill or title word with the resume (a "Sales Executive" with nothing in common never costs a Claude call)."""
@@ -275,7 +286,8 @@ class Scanner:
                 if db.attach_query(uid, q.key) and db.query_runs(q.key):
                     # search already run for someone else: give this user its recent results too
                     ids = db.query_seen_since(q.key, POSTED_HOURS.get(q.posted, 24))
-                    db.add_waiting(uid, ids, q.keyword)
+                    for term, jids in by_term(q, ids).items():
+                        db.add_waiting(uid, jids, term)
         return plan, ctx
 
     async def run(self, only_user: int | None = None) -> CycleResult:
@@ -308,8 +320,12 @@ class Scanner:
                         db.upsert_cards(new)
                         db.mark_query_seen(qkey, [c.id for c in new])
                         res.new_jobs += len(new)
+                        groups: dict[str, list[str]] = {}
+                        for c in new:
+                            groups.setdefault(query.term_for(c.title), []).append(c.id)
                         for uid in uids:
-                            db.add_waiting(uid, [c.id for c in new], query.keyword)
+                            for term, jids in groups.items():
+                                db.add_waiting(uid, jids, term)
                     if len(new) < len(cards) or len(cards) < 10:   # reached known jobs / last page
                         break
                 db.query_ran(qkey)

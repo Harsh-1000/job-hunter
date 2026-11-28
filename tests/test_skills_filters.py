@@ -68,7 +68,8 @@ def test_query_key_shared_when_same_search():
 
 def test_queries_for_is_keywords_x_locations():
     f = Filters(keywords=["A", "B"], locations=["India", "Remote"])
-    assert len(queries_for(f)) == 4
+    assert len(queries_for(f, per_search=1)) == 4
+    assert len(queries_for(f)) == 2   # A OR B, per location
 
 
 def test_years_and_max_years():

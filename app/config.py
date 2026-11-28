@@ -38,6 +38,9 @@ class Settings:
     scan_every_minutes: float = max(2.0, _float("SCAN_EVERY_MINUTES", 3))
     # "⚡ Just posted" (the default date filter): only jobs at most this old are sent.
     live_max_age_minutes: int = max(5, _int("LIVE_MAX_AGE_MINUTES", 30))
+    # Keywords combined into one LinkedIn search ("A" OR "B" OR ...). 7 keywords at 4 per search = 2 requests per
+    # cycle instead of 7, which is most of what triggers LinkedIn's rate limit. 1 = one search per keyword.
+    keywords_per_search: int = max(1, min(10, _int("KEYWORDS_PER_SEARCH", 4)))
     pages_first_scan: int = _int("PAGES_FIRST_SCAN", 3)   # backlog pages for a brand-new search
     max_per_cycle: int = _int("MAX_PER_CYCLE", 10)         # job messages per user per cycle
     manual_scan_cooldown_s: int = _int("MANUAL_SCAN_COOLDOWN_SECONDS", 120)

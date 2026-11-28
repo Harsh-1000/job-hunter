@@ -22,7 +22,7 @@ from . import db, referral, signin, storage, ui
 from .apply_sites import SITES, login_sites
 from .config import settings
 from .timefmt import local_time
-from .filters import (MAX_KEYWORDS, MAX_LOCATIONS, POSTED, SENIOR_WORDS, Filters, location_label,
+from .filters import (MAX_KEYWORDS, queries_for, MAX_LOCATIONS, POSTED, SENIOR_WORDS, Filters, location_label,
                       normalize_location, parse_applicants, parse_list,
                       parse_quiet_hours, parse_threshold, parse_years)
 from .resume import ResumeError, build_profile, extract_text, find_name
@@ -865,7 +865,8 @@ async def cmd_status(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> No
         f"⏳ Queued {s.get('pending', 0)} · 🔄 Being checked {s.get('waiting', 0) + s.get('ai_wait', 0)} · "
         f"🚫 Filtered out {s.get('rejected', 0)}",
         f"📄 Resume: {'✅ ' + e(p.file_name) if p else '— (send it as a file)'}",
-        f"🔎 {len(f.keywords)} keywords × {len(f.locations)} locations",
+        f"🔎 {len(f.keywords)} keywords × {len(f.locations)} locations = "
+        f"{len(queries_for(f))} LinkedIn searches per check",
     ]
     await reply(update, ctx, "\n".join(lines))
 

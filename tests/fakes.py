@@ -27,7 +27,14 @@ class FakeLinkedIn:
     async def search(self, query, start=0):
         self._tick()
         self.searches.append((query.keyword, query.location, start))
-        rows = self.listings.get(query.keyword, [])[start:start + 10]
+        # an OR search ("A" OR "B") returns the jobs of each keyword, like LinkedIn does
+        merged, ids = [], set()
+        for term in getattr(query, "keywords", (query.keyword,)):
+            for r in self.listings.get(term, []):
+                if r[0] not in ids:
+                    ids.add(r[0])
+                    merged.append(r)
+        rows = merged[start:start + 10]
         return [Job(id=i, title=t, company=c, location="India", posted=self.posted, search_keyword=query.keyword)
                 for i, t, c in rows]
 

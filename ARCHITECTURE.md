@@ -98,7 +98,7 @@
 every SCAN_EVERY_MINUTES ──► plan ──► search ──► queue per user ──► details ──► match ──► deliver
 ```
 
-1. **Plan.** For each active, unpaused user, `queries_for(filters)` gives one `Query` per keyword × location. Queries with the same `key` (a hash of keyword, location and LinkedIn filters, case-insensitive) are **merged**, so 10 users searching "AI Engineer / India / 24 h" cost one request.
+1. **Plan.** For each active, unpaused user, `queries_for(filters)` gives one `Query` per **keyword group** × location. Keywords are joined with OR, `KEYWORDS_PER_SEARCH` (default 4) to a search: `"AI Engineer" OR "LLM Engineer" OR …`, so 7 keywords cost 2 requests a cycle instead of 7 (the main cause of LinkedIn 429s). Each new job is tagged with the keyword its title belongs to (`Query.term_for`, using `matcher.title_relevance`), which the alert shows as "via …"; matching itself still uses all the user's keywords. A single-keyword group keeps the plain keyword, so its key is unchanged. `KEYWORDS_PER_SEARCH=1` restores one search per keyword. Queries with the same `key` (a hash of keyword, location and LinkedIn filters, case-insensitive) are **merged**, so 10 users searching "AI Engineer / India / 24 h" cost one request.
    * If a user joins a search that has already run for others, the jobs that search found in its date window are back-filled to them.
 2. **Search.** Least-recently-run searches go first. A page is fetched (newest first), and job IDs the search hasn't seen before (`query_seen`) are "new". Paging stops at the first page with an already-seen job, or a short last page. A brand-new search reads up to `PAGES_FIRST_SCAN` pages (30 jobs).
 3. **Queue.** Every new job ID becomes a `deliveries` row with status `waiting` for every user of that search.
@@ -496,6 +496,7 @@ jobhunter connections [id] · jobhunter disconnect <site> [id]
 | `test_linkedin.py` | HTML parsing on saved real pages, params sent, 429 back-off / give-up, last page |
 | `test_db.py` | users, deliveries, duplicates, 48 h message window, pruning |
 | `test_scanner.py` | full cycles, shared searches, single detail fetch, paging, back-fill, duplicates, pause, rate-limit cooldown & recovery, re-evaluation |
+| `test_or_search.py` | OR syntax and quoting, groups of 4, 7 keywords → 2 searches, `KEYWORDS_PER_SEARCH=1` = old behaviour, unchanged key for one keyword, per-job "via" keyword, shared OR search, back-fill tagged by keyword |
 | `test_referral.py` | every message is job-specific, the note stays ≤ 200 chars even with huge titles, no-resume fallback, name parsing, people-search links, handler + isolation |
 | (locations) | `test_skills_filters.py::test_normalize_location`: Delhi NCR → New Delhi string, aliases, pass-through |
 | `test_health.py` | health verdicts, `/alive` (healthy / down / slow / cooldown / blockers / restart), cycles table + pruning, user_window, in-bot watchdog (alert once, recover), daily report + toggle, **watchdog.sh run against fake docker/curl** (restart, single alert, recovery, frozen bot, admins from DB) |

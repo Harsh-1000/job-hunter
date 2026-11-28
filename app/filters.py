@@ -122,6 +122,18 @@ class Query:
     job_types: tuple[str, ...] = ()
     work_types: tuple[str, ...] = ()
     easy_apply: bool = False
+    terms: tuple[str, ...] = ()   # the user's keywords this search covers (one, or several joined with OR)
+
+    @property
+    def keywords(self) -> tuple[str, ...]:
+        return self.terms or (self.keyword,)
+
+    def term_for(self, title: str) -> str:
+        """Which of this search's keywords a job title belongs to (shown as "via …" on the alert)."""
+        if len(self.keywords) == 1:
+            return self.keywords[0]
+        from .matcher import title_relevance
+        return max(self.keywords, key=lambda k: title_relevance(title or "", [k]))
 
     @property
     def key(self) -> str:
@@ -149,10 +161,28 @@ def live_minutes() -> int:
     return settings.live_max_age_minutes
 
 
-def queries_for(f: Filters) -> list[Query]:
-    return [Query(kw, loc, f.posted, tuple(f.experience_levels), tuple(f.job_types), tuple(f.work_types),
-                  f.easy_apply)
-            for kw in f.keywords for loc in (f.locations or [DEFAULT_LOCATION])]
+def or_keyword(terms: list[str] | tuple[str, ...]) -> str:
+    """['AI Engineer', 'LLM Engineer'] -> '"AI Engineer" OR "LLM Engineer"' (LinkedIn search syntax).
+    A single keyword stays as typed, so its search is the same as before."""
+    if len(terms) == 1:
+        return terms[0]
+    return " OR ".join('"' + t.replace('"', " ").strip() + '"' for t in terms)
+
+
+def keyword_groups(keywords: list[str], size: int | None = None) -> list[tuple[str, ...]]:
+    if size is None:
+        from .config import settings
+        size = settings.keywords_per_search
+    size = max(1, size)
+    return [tuple(keywords[i:i + size]) for i in range(0, len(keywords), size)]
+
+
+def queries_for(f: Filters, per_search: int | None = None) -> list[Query]:
+    """One LinkedIn search per (keyword group × location). Keywords are grouped with OR (see
+    settings.keywords_per_search) so a user with 7 keywords costs 2 requests a cycle, not 7."""
+    return [Query(or_keyword(g), loc, f.posted, tuple(f.experience_levels), tuple(f.job_types),
+                  tuple(f.work_types), f.easy_apply, terms=g if len(g) > 1 else ())
+            for g in keyword_groups(f.keywords, per_search) for loc in (f.locations or [DEFAULT_LOCATION])]
 
 
 # ---- parsing what users type in the chat ----
