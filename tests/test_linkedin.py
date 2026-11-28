@@ -4,7 +4,7 @@ import httpx
 import pytest
 
 from app.filters import Query
-from app.linkedin import DETAIL_URL, Job, LinkedInClient, RateLimited, applicants_count, parse_detail, parse_search
+from app.linkedin import DETAIL_URL, Job, LinkedInClient, RateLimited, Refused, applicants_count, parse_detail, parse_search
 from tests.conftest import FIXTURES
 
 Q = Query("Backend Developer", "India", "r86400", ("2", "3"))
@@ -60,29 +60,61 @@ def test_search_sends_filters_and_parses():
     assert seen["start"] == "10" and seen["sortBy"] == "DD"
 
 
-def test_backs_off_then_succeeds():
+def test_stops_at_first_429_without_retrying():
     calls = {"n": 0}
 
     def handler(req):
         calls["n"] += 1
-        return httpx.Response(429) if calls["n"] < 3 else httpx.Response(200, text="")
+        return httpx.Response(429)
 
     async def go():
         c = client_with(handler)
-        r = await c.search(Q)
-        await c.close()
-        return r
-    assert run(go()) == [] and calls["n"] == 3
+        try:
+            await c.search(Q)
+        finally:
+            await c.close()
+    with pytest.raises(RateLimited):
+        run(go())
+    assert calls["n"] == 1          # no retries against a server that just said "slow down"
 
 
-def test_gives_up_after_three_429s():
+def test_999_is_a_rate_limit_too():
     async def go():
-        c = client_with(lambda req: httpx.Response(429))
+        c = client_with(lambda req: httpx.Response(999))
         try:
             await c.details(Job(id="9", title="", company="", location=""))
         finally:
             await c.close()
     with pytest.raises(RateLimited):
+        run(go())
+
+
+def test_refused_connection_is_a_rate_limit():
+    def handler(req):
+        raise httpx.ConnectError("All connection attempts failed")
+
+    async def go():
+        c = client_with(handler)
+        try:
+            await c.search(Q)
+        finally:
+            await c.close()
+    with pytest.raises(Refused) as err:
+        run(go())
+    assert isinstance(err.value, RateLimited)
+
+
+def test_read_timeout_is_still_a_normal_network_error():
+    def handler(req):
+        raise httpx.ReadTimeout("slow")
+
+    async def go():
+        c = client_with(handler)
+        try:
+            await c.search(Q)
+        finally:
+            await c.close()
+    with pytest.raises(httpx.ReadTimeout):
         run(go())
 
 

@@ -26,7 +26,7 @@
                 │  app/scanner.py    the scan cycle: plan searches → fetch → match → queue                │
                 │     │        │                                                                          │
                 │     ▼        ▼                                                                          │
- LinkedIn  ◄─── │  app/linkedin.py   public jobs-guest endpoints, polite delays, 429 back-off             │
+ LinkedIn  ◄─── │  app/linkedin.py   public jobs-guest endpoints, polite delays, stop at first 429/refusal │
  (public,       │  app/matcher.py    hard filters + score 0-100                                           │
   no login)     │  app/resume.py     PDF/DOCX/TXT → text → skills, years, titles, keyword ideas           │
                 │  app/skills.py     shared skill taxonomy (~110 skills with aliases)                     │
@@ -86,8 +86,10 @@
 
 * **Being polite** (LinkedIn returns HTTP 429 to clients that are too fast):
   * a random 2–5 s pause before every request, with rotating browser user agents;
-  * on 429, it waits 30 s and then 60 s (plus jitter) before retrying; after the third 429 it stops the cycle;
+  * on the **first** 429 / 999 it stops the cycle, with no retries: retrying a server that just said "slow down" makes its block last longer;
+  * a **refused connection** (`httpx.ConnectError` / `ConnectTimeout`, `linkedin.Refused`) is treated the same way. The logs showed "All connection attempts failed" right after 429s while Telegram still worked, so LinkedIn was dropping the connection; before, it counted as a network blip and the next cycle retried 3 min later. A read timeout is still a normal network error;
   * the whole scanner then **cools down** for 10 → 20 → 40 → 60 min, and resets after a clean cycle;
+  * **early resume:** halfway through a cooldown (`cooldown_probe_at`, 5 min into a 10 min pause) the next cycle is allowed **one test request**. If LinkedIn answers, the cooldown is cleared and the cycle carries on ("▶️ resumed early"). If not, the pause doubles and the next test is halfway through that one;
   * `SCAN_EVERY_MINUTES` can't go below 2. **"Every second" isn't possible:** LinkedIn would block the server's IP within minutes. Every 5 min, newest first, gets alerts out a few minutes after posting.
 
 ---
@@ -417,7 +419,7 @@ data/users/<telegram_user_id>/      0700
 | `user_queries` | (`user_id`, `qkey`) | searches a user is attached to (for back-fill) |
 | `deliveries` | (`user_id`, `job_id`) | `status` waiting → [ai_wait] → pending → sent → applied/saved/hidden, or rejected · `score`, `reason`, `reason_code`, `details` JSON (match breakdown), `message_id` |
 | `messages` | (`chat_id`, `message_id`) | every message in each chat with `kind` ui/job/user, for Clear chat |
-| `meta` | `key` | cooldown, last cycle summary, `alert_open` (watchdog) |
+| `meta` | `key` | cooldown (`cooldown_until`, `cooldown_minutes`, `cooldown_probe_at`), last cycle summary, `alert_open` (watchdog) |
 | `cycles` | — | one row per scheduled scan: ts, searches, listings, new_jobs, matched, error (kept 2 days) |
 | `ai_verdicts` | (`job_id`, `phash`) | Claude's verdict JSON per job + resume hash (kept 30 days) |
 | `world_jobs` | `uid` (`source:board:id`) | 🌍 worldwide posts from public job boards + the verdict JSON (Claude or rules), kept 30 days |
@@ -527,9 +529,9 @@ jobhunter connections [id] · jobhunter disconnect <site> [id]
 | `test_skills_filters.py` | skill aliases (Java≠JavaScript, Go≠"go to"…), Filters JSON, LinkedIn params, query sharing, quiet hours, input parsers |
 | `test_resume_storage.py` | PDF/DOCX/TXT extraction, errors, years (merge, education skip, formats), titles, suggestions, per-user folders (perms, replace, isolation, path safety) |
 | `test_matcher.py` | required years, title relevance, exclusions, years/fresher rules, threshold, score monotonicity, no-resume mode |
-| `test_linkedin.py` | HTML parsing on saved real pages, params sent, 429 back-off / give-up, last page |
+| `test_linkedin.py` | HTML parsing on saved real pages, params sent, stop at first 429 / 999 (no retries), refused connection = rate limit, read timeout stays a network error, last page |
 | `test_db.py` | users, deliveries, duplicates, 48 h message window, pruning |
-| `test_scanner.py` | full cycles, shared searches, single detail fetch, paging, back-fill, duplicates, pause, rate-limit cooldown & recovery, re-evaluation |
+| `test_scanner.py` | full cycles, shared searches, single detail fetch, paging, back-fill, duplicates, pause, rate-limit cooldown & recovery, early resume after a test request (and doubling when it fails), refused connection → cooldown, no hammering detail fetches, re-evaluation |
 | `test_world.py` | 🌍 title pre-filter, all six parsers (and junk), timestamps, extra boards from env, rule and Claude verdict validation, per-user "where" / roles, cycle: Claude decides, bad answer → rules, busy → wait → rules, call cap, missing board skipped a week, per-user queues, LinkedIn tables untouched, delete/prune; AI client + worker route; bot screen, toggles (no LinkedIn re-score), alerts, hide/undo |
 | `test_or_search.py` | OR syntax and quoting, groups of 4, 7 keywords → 2 searches, `KEYWORDS_PER_SEARCH=1` = old behaviour, unchanged key for one keyword, per-job "via" keyword, shared OR search, back-fill tagged by keyword |
 | `test_referral.py` | every message is job-specific, the note stays ≤ 200 chars even with huge titles, no-resume fallback, name parsing, people-search links, handler + isolation |

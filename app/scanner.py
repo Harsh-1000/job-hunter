@@ -18,7 +18,7 @@ from . import db, storage
 from .ai import AIClient, AIVerdict
 from .config import settings
 from .filters import LIVE, Filters, Query, queries_for
-from .linkedin import Job, LinkedInClient, RateLimited
+from .linkedin import Job, LinkedInClient, RateLimited, Refused
 from .matcher import evaluate, excluded_word
 from .resume import ResumeProfile
 from .timefmt import local_time
@@ -46,6 +46,7 @@ class CycleResult:
     ai_error: str = ""
     skipped: str = ""
     error: str = ""
+    resumed_early: bool = False   # a cooldown's test request worked, so scanning resumed before the pause ended
     users: list[int] = field(default_factory=list)
 
     def summary(self) -> str:
@@ -55,6 +56,8 @@ class CycleResult:
              f"{self.matched} matched, {self.rejected} filtered out")
         if self.ai_judged or self.ai_error:
             s += f", 🤖 {self.ai_judged} judged by Claude" + (f" (AI: {self.ai_error})" if self.ai_error else "")
+        if self.resumed_early:
+            s += ", ▶️ resumed early after the rate-limit pause"
         return s + (f" — ⚠️ {self.error}" if self.error else "")
 
 
@@ -81,16 +84,26 @@ def in_cooldown() -> str:
 
 
 def start_cooldown() -> int:
+    """10 min, doubling (20, 40, 60) while LinkedIn keeps refusing. Halfway through, one test request is allowed
+    (probe_due): if LinkedIn already lets us back, scanning resumes early instead of waiting out the pause."""
     prev = int(db.get_meta("cooldown_minutes", "0") or 0)
     minutes = min(settings.max_cooldown_minutes, max(10, prev * 2))
     db.set_meta("cooldown_minutes", str(minutes))
     db.set_meta("cooldown_until", db.iso(db.now() + timedelta(minutes=minutes)))
+    db.set_meta("cooldown_probe_at", db.iso(db.now() + timedelta(minutes=minutes / 2)))
     return minutes
+
+
+def probe_due() -> bool:
+    """During a cooldown: is it time for the one test request?"""
+    at = db.get_meta("cooldown_probe_at")
+    return bool(at) and at <= db.iso()
 
 
 def clear_cooldown() -> None:
     db.set_meta("cooldown_minutes", "0")
     db.set_meta("cooldown_until", "")
+    db.set_meta("cooldown_probe_at", "")
 
 
 # ---------------- evaluation (also used when a user changes filters / resume) ----------------
@@ -293,10 +306,14 @@ class Scanner:
     async def run(self, only_user: int | None = None) -> CycleResult:
         res = CycleResult()
         until = in_cooldown()
-        if until:
+        probing = bool(until) and probe_due()
+        if until and not probing:
             res.skipped = f"LinkedIn asked us to slow down — paused until {local_time(until)}"
             await self.ai_review(self._users(only_user), res)   # Claude can still finish what's queued
             return res
+        if probing:   # the first request of this cycle tests whether LinkedIn lets us back early
+            db.set_meta("cooldown_probe_at", "")
+            log.info("cooldown: one test request to see if LinkedIn lets us back early")
         plan, ctx = self._plan(only_user)
         res.users = sorted(ctx)
         if not plan:
@@ -311,6 +328,10 @@ class Scanner:
                 for page in range(settings.pages_first_scan):
                     cards = await client.search(query, start=page * 10)
                     res.searches += 1
+                    if probing:   # LinkedIn answered: the pause is over
+                        clear_cooldown()
+                        probing = False
+                        res.resumed_early = True
                     if not cards:
                         break
                     res.listings += len(cards)
@@ -368,7 +389,8 @@ class Scanner:
             clear_cooldown()
         except RateLimited as e:
             minutes = start_cooldown()
-            res.error = f"LinkedIn rate limit ({e}); backing off {minutes} min"
+            why = "connection refused" if isinstance(e, Refused) else str(e)
+            res.error = f"LinkedIn rate limit ({why}); backing off {minutes} min"
             log.warning(res.error)
         except httpx.HTTPError as e:
             res.error = f"network error: {e}"

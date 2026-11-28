@@ -2,7 +2,7 @@
 
 These are the same endpoints linkedin.com/jobs uses for visitors who are not signed in, so no
 account or cookie is needed and nothing is tied to a profile. Requests are spaced out and the
-scan stops on HTTP 429 (rate limited) instead of retrying hard.
+scan stops at the first HTTP 429 (rate limited) or refused connection, without retrying.
 """
 from __future__ import annotations
 
@@ -35,6 +35,10 @@ USER_AGENTS = [
 
 class RateLimited(Exception):
     """LinkedIn answered 429 / 999: stop this scan and try again next time."""
+
+
+class Refused(RateLimited):
+    """LinkedIn didn't accept the connection at all: treated like a rate limit (cooldown), not a network blip."""
 
 
 @dataclass
@@ -156,17 +160,18 @@ class LinkedInClient:
         await self._client.aclose()
 
     async def _get(self, url: str, params: dict | None = None) -> str:
-        for attempt in range(3):
-            await asyncio.sleep(random.uniform(settings.delay_min, settings.delay_max))
-            self.requests += 1
+        """One request. On HTTP 429 / 999, or when LinkedIn refuses the connection, stop at once (RateLimited):
+        retrying a server that just said "slow down" only makes its block last longer."""
+        await asyncio.sleep(random.uniform(settings.delay_min, settings.delay_max))
+        self.requests += 1
+        try:
             r = await self._client.get(url, params=params, headers={"User-Agent": random.choice(USER_AGENTS)})
-            if r.status_code not in (429, 999):
-                break
-            if attempt == 2:
-                raise RateLimited(f"HTTP {r.status_code}")
-            wait = self.backoff_s * (attempt + 1) + random.uniform(0, self.backoff_s / 2)
-            log.info("LinkedIn %s, backing off %.0fs", r.status_code, wait)
-            await asyncio.sleep(wait)
+        except (httpx.ConnectError, httpx.ConnectTimeout) as err:
+            # seen right after 429s while Telegram and everything else still worked: LinkedIn dropping us
+            raise Refused(f"LinkedIn refused the connection ({type(err).__name__})") from err
+        if r.status_code in (429, 999):
+            log.info("LinkedIn %s: stopping this scan", r.status_code)
+            raise RateLimited(f"HTTP {r.status_code}")
         if r.status_code == 400 and "start" in (params or {}):
             return ""  # past the last page
         r.raise_for_status()

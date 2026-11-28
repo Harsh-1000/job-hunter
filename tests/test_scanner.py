@@ -108,6 +108,59 @@ def test_rate_limit_starts_cooldown_and_keeps_work_waiting():
     assert [r["job_id"] for r in db.deliveries(1, ("pending",))] == ["1"]
 
 
+def test_cooldown_test_request_resumes_early():
+    from datetime import timedelta
+    from app.scanner import probe_due, start_cooldown
+    add_user(1)
+    assert start_cooldown() == 10 and in_cooldown() and not probe_due()
+    n = len(FakeLinkedIn.instances)
+    res = run(Scanner(factory(listings=LISTING, descriptions=DESCS)))
+    assert res.skipped.startswith("LinkedIn asked us to slow down") and len(FakeLinkedIn.instances) == n
+    db.set_meta("cooldown_probe_at", db.iso(db.now() - timedelta(seconds=1)))   # halfway through the pause
+    res = run(Scanner(factory(listings=LISTING, descriptions=DESCS)))
+    assert res.resumed_early and not res.error and not in_cooldown()
+    assert db.get_meta("cooldown_minutes") == "0" and "resumed early" in res.summary()
+    assert [r["job_id"] for r in db.deliveries(1, ("pending",))] == ["1"]
+
+
+def test_failed_test_request_doubles_the_pause_and_waits_again():
+    from datetime import timedelta
+    from app.scanner import probe_due, start_cooldown
+    add_user(1)
+    start_cooldown()
+    db.set_meta("cooldown_probe_at", db.iso(db.now() - timedelta(seconds=1)))
+    res = run(Scanner(factory(listings=LISTING, descriptions=DESCS, rate_limit_after=0)))
+    assert "rate limit" in res.error and "20 min" in res.error
+    fake = FakeLinkedIn.instances[-1]
+    assert len(fake.searches) + len(fake.detail_calls) == 0      # only the one test request was tried
+    assert in_cooldown() and not probe_due()                     # next test request: halfway through 20 min
+    probe_at = db.get_meta("cooldown_probe_at")
+    assert db.iso(db.now() + timedelta(minutes=9)) < probe_at <= db.iso(db.now() + timedelta(minutes=10))
+
+
+def test_refused_connection_starts_a_cooldown():
+    from app.linkedin import Refused
+
+    class Refusing(FakeLinkedIn):
+        async def search(self, query, start=0):
+            raise Refused("LinkedIn refused the connection (ConnectError)")
+    add_user(1)
+    res = run(Scanner(lambda: Refusing()))
+    assert "connection refused" in res.error and "backing off 10 min" in res.error and in_cooldown()
+
+
+def test_refused_detail_fetch_stops_the_cycle():
+    from app.linkedin import Refused
+
+    class RefuseDetails(FakeLinkedIn):
+        async def details(self, job):
+            self.detail_calls.append(job.id)
+            raise Refused("refused")
+    add_user(1)
+    res = run(Scanner(lambda: RefuseDetails(listings=LISTING, descriptions=DESCS)))
+    assert in_cooldown() and len(FakeLinkedIn.instances[-1].detail_calls) == 1   # no hammering job after job
+
+
 def test_cooldown_doubles():
     from app.scanner import start_cooldown
     assert [start_cooldown() for _ in range(5)] == [10, 20, 40, 60, 60]
