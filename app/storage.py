@@ -5,6 +5,7 @@
         resume.txt.extracted                    plain text pulled out of it
         profile.json                            skills / years / keywords parsed from it
         apply_profile.json                      the 📝 Application form (contact, CTC, notice, auto-apply sites)
+        answers.json                            the answer bank: questions job forms asked + your answers
         sessions/<site>.json                    a site sign-in saved by `jobhunter connect <site>` (cookies only)
 
 The folder name is the numeric Telegram user ID (Telegram guarantees it is unique and it never
@@ -123,3 +124,38 @@ def delete_session(user_id: int, site: str) -> bool:
         path.unlink()
         return True
     return False
+
+
+# ---------- the answer bank (questions job forms asked that the 📝 form doesn't cover) ----------
+
+MAX_ANSWERS = 100
+
+
+def load_answers(user_id: int) -> list[dict]:
+    p = user_dir(user_id) / "answers.json"
+    try:
+        data = json.loads(p.read_text()) if p.exists() else []
+    except (OSError, ValueError):
+        return []
+    return [a for a in data if isinstance(a, dict) and isinstance(a.get("q"), str) and isinstance(a.get("a"), str)]
+
+
+def save_answer(user_id: int, question: str, answer: str) -> list[dict]:
+    """Add or replace (same question) one answer; keeps the newest MAX_ANSWERS."""
+    from datetime import datetime, timezone
+    norm = " ".join(question.lower().split())
+    items = [a for a in load_answers(user_id) if " ".join(a["q"].lower().split()) != norm]
+    items.append({"q": question[:200], "a": answer[:300], "ts": datetime.now(timezone.utc).strftime("%Y-%m-%d")})
+    items = items[-MAX_ANSWERS:]
+    user_dir(user_id, create=True)
+    _write(user_dir(user_id) / "answers.json", json.dumps(items, indent=1).encode())
+    return items
+
+
+def delete_answer(user_id: int, index: int) -> bool:
+    items = load_answers(user_id)
+    if not 0 <= index < len(items):
+        return False
+    del items[index]
+    _write(user_dir(user_id) / "answers.json", json.dumps(items, indent=1).encode())
+    return True

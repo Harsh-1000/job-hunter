@@ -12,6 +12,7 @@ from datetime import timedelta
 from pathlib import Path
 
 import httpx
+from types import SimpleNamespace
 import pytest
 
 from app import admin, ai, bot, db, storage, ui
@@ -456,7 +457,11 @@ def test_page_education_matches_python():
     import re
     levels = re.findall(r'\["(\w+)", "[^"]+"\]', html.split("var EDU_LEVELS")[1].split(";")[0])
     assert set(levels) == set(ap.EDU_LEVELS) and f"MAX_EDUCATION = {ap.MAX_EDUCATION}" in html
-    assert "+ Add education" in html and "out.education = collectEdu()" in html
+    assert "+ Add education" in html and "out.education = eduList.collect()" in html
+    types = re.findall(r'\["(\w+)", "[^"]+"\]', html.split("var JOB_TYPES")[1].split(";")[0])
+    assert set(types) == set(ap.JOB_TYPES) and f"MAX_EXPERIENCE = {ap.MAX_EXPERIENCE}" in html
+    assert "+ Add experience" in html and "out.experience = expList.collect()" in html
+    assert ">Experience</h2>" in html and ">Preferences</h2>" in html and "Work &amp; pay" not in html
 
 
 def test_form_shows_account_but_saves_to_telegram_sender(ai_on):
@@ -470,3 +475,168 @@ def test_form_shows_account_but_saves_to_telegram_sender(ai_on):
     assert storage.load_apply_profile(1) and storage.load_apply_profile(999) is None   # ...it is saved for user 1
     assert "account" not in storage.load_apply_profile(1)
     assert "🎓" in b.sent[-1].text and "B.Tech CSE" in b.sent[-1].text
+
+
+# ---------------- experience list ----------------
+
+JOBS = [{"company": "WNC Technologies", "title": "Software Engineer", "type": "fulltime", "location": "Noida",
+         "start": "2023-01", "end": "", "current": True, "summary": "Node.js APIs\nand services"},
+        {"company": "Acme", "title": "Backend Intern", "type": "internship", "start": "2022-05", "end": "2022-11"}]
+
+
+def test_experience_list_valid_and_current_job_derived():
+    p, errors = ap.from_form({**FORM, "experience": JOBS + [{"company": "", "title": ""}]})
+    assert not errors and len(p.experience) == 2                       # empty row dropped
+    assert p.current_company == "WNC Technologies" and p.current_title == "Software Engineer"
+    assert p.experience[0]["summary"] == "Node.js APIs\nand services" and p.experience[1]["location"] == ""
+    assert p.experience[0]["end"] == "" and "experience" in p.for_claude()
+    p, _ = ap.from_form({**FORM, "experience": [{**JOBS[0], "current": False, "end": "2024-02"}]})
+    assert p.current_company == "" and p.experience[0]["end"] == "2024-02"
+
+
+@pytest.mark.parametrize("bad, msg", [
+    ([JOBS[0]] * 7, "at most 6"), ("x", "must be a list"), ([3], "must be an object"),
+    ([{"company": "A"}], "needs both"), ([{**JOBS[1], "type": "slave"}], "unknown job type"),
+    ([{**JOBS[1], "start": "2023-13"}], "month like"), ([{**JOBS[1], "start": "2039-01"}], "future"),
+    ([{**JOBS[1], "end": "2021-01"}], "before start"), ([{**JOBS[1], "summary": "x" * 201}], "too long"),
+])
+def test_experience_list_invalid(bad, msg):
+    p, errors = ap.from_form({**FORM, "experience": bad})
+    assert p is None and any(msg in x for x in errors), errors
+
+
+def test_current_flag_clears_end_month():
+    p, _ = ap.from_form({**FORM, "experience": [{**JOBS[0], "end": "2020-01"}]})
+    assert p.experience[0]["end"] == ""
+
+
+def test_old_current_company_is_migrated():
+    p = ap.ApplyProfile.from_dict({"full_name": "A", "current_company": "Acme", "current_title": "SDE"})
+    assert p.experience == [{"company": "Acme", "title": "SDE", "type": "fulltime", "location": "", "start": "",
+                             "end": "", "current": True, "summary": ""}]
+
+
+def test_full_form_fits_telegram_limit():
+    big = {**FORM, "experience": [{**JOBS[0], "summary": "x" * 200}] * 6,
+           "education": [{"level": "bachelors", "degree": "d" * 80, "college": "c" * 80, "end_year": "2020",
+                          "score": "8.2/10"}] * 4, "why_default": "w" * 300, "summary": "s" * 300}
+    p, errors = ap.from_form(big)
+    assert not errors
+    import json as _j
+    assert len(_j.dumps(p.to_dict(), separators=(",", ":"))) < 6000    # the page warns above 4096 bytes
+
+
+# ---------------- answer bank: Claude asks in Telegram, you answer once ----------------
+
+def test_answer_bank_storage_private_dedupes_and_caps():
+    with_resume(1)
+    storage.save_answer(1, "Are you OK with night shifts?", "No")
+    items = storage.save_answer(1, "are you ok with  night shifts?", "Yes, sometimes")   # same question
+    assert len(items) == 1 and items[0]["a"] == "Yes, sometimes"
+    path = storage.user_dir(1) / "answers.json"
+    assert oct(path.stat().st_mode & 0o777) == "0o600"
+    for i in range(storage.MAX_ANSWERS + 5):
+        storage.save_answer(1, f"Q{i}", "a")
+    assert len(storage.load_answers(1)) == storage.MAX_ANSWERS
+    assert storage.delete_answer(1, 0) and not storage.delete_answer(1, 999)
+    storage.delete_user(1)
+    assert storage.load_answers(1) == []
+
+
+def test_question_queue_dedupes_and_closes():
+    with_resume(1)
+    q1 = db.add_question(1, "1", "Do you have a valid passport?")
+    assert q1 and db.add_question(1, "2", "do you have a VALID passport") is None
+    assert db.add_question(1, "2", "   ") is None
+    db.question_asked(q1, 777)
+    assert db.question_by_message(1, 777)["id"] == q1 and db.question_by_message(2, 777) is None
+    db.close_question(q1, "Yes")
+    assert not db.questions(1, ("open", "asked")) and db.questions(1, ("answered",))[0]["answer"] == "Yes"
+    db.delete_user(1)
+    assert not db.questions(1, ("answered",))
+
+
+KIT_Q = {"cover_note": "c", "answers": [], "highlights": [], "referral_note": "",
+         "unknown_questions": ["Are you OK with rotational night shifts?", "Do you have AWS certification?", "",
+                               "Q3", "Q4"]}
+
+
+def test_parse_kit_keeps_up_to_3_unknown_questions():
+    k = ai.parse_kit(KIT_Q)
+    assert k["unknown"] == ["Are you OK with rotational night shifts?", "Do you have AWS certification?", "Q3"]
+
+
+def test_prepare_prompt_has_saved_answers_and_lists():
+    p = server.prepare_prompt({"resume": {"text": "CV"}, "job": {"title": "AI Eng"},
+                               "profile": {"experience": [{"company": "WNC"}], "notice": "30"},
+                               "answers": [{"q": "Night shifts?", "a": "No"}]})
+    assert "<saved_answers>" in p and "Q: Night shifts?\nA: No" in p and '"company": "WNC"' in p
+    assert "unknown_questions" in server.PREP_SCHEMA["required"] and "Never ask for passwords" in server.PREP_RULES
+
+
+class AskClient:
+    payloads: list = []
+
+    def __init__(self, *a, **kw):
+        self.last_error = ""
+
+    async def prepare(self, body):
+        AskClient.payloads.append(body)
+        return ai.parse_kit(KIT_Q)
+
+    async def close(self):
+        pass
+
+
+def test_prepare_asks_unknown_questions_and_reply_saves_answer(ai_on, monkeypatch):
+    with_resume(1)
+    db.update_user(1, is_admin=1)
+    job_for(1)
+    storage.save_answer(1, "Earlier question?", "Earlier answer")
+    monkeypatch.setattr(bot.ai_mod, "AIClient", AskClient)
+    AskClient.payloads = []
+    b = FakeBot()
+    ctx = make_ctx(b)
+    run(bot.on_prepare_button(make_update(uid=1, data="prep:1"), ctx))
+    assert AskClient.payloads[0]["answers"] == [{"q": "Earlier question?", "a": "Earlier answer"}]
+    asks = [m for m in b.sent if "A job form" in m.text]
+    assert len(asks) == bot.MAX_OPEN_ASKS and "night shifts" in asks[0].text
+    assert type(asks[0].kw["reply_markup"]).__name__ == "ForceReply"
+    # reply to the first question
+    upd = make_update(uid=1, text="No, day shifts only")
+    upd.message.reply_to_message = SimpleNamespace(message_id=asks[0].message_id)
+    run(bot.on_text(upd, ctx))
+    saved = {a["q"]: a["a"] for a in storage.load_answers(1)}
+    assert saved["Are you OK with rotational night shifts?"] == "No, day shifts only"
+    assert "Saved" in [m for m in b.sent if "Saved" in m.text][0].text
+    # "skip" closes without saving
+    upd = make_update(uid=1, text="skip")
+    upd.message.reply_to_message = SimpleNamespace(message_id=asks[1].message_id)
+    run(bot.on_text(upd, ctx))
+    assert "Do you have AWS certification?" not in {a["q"] for a in storage.load_answers(1)}
+    assert len(db.questions(1, ("skipped",))) == 1
+
+
+def test_plain_text_answers_the_only_waiting_question(ai_on):
+    with_resume(1)
+    qid = db.add_question(1, "1", "Can you join within 15 days?")
+    db.question_asked(qid, 5)
+    b = FakeBot()
+    run(bot.on_text(make_update(uid=1, text="Yes"), make_ctx(b)))
+    assert storage.load_answers(1)[0]["a"] == "Yes"
+    # with two waiting and no reply-to, the bot doesn't guess
+    for i, q in enumerate(("A?", "B?")):
+        db.question_asked(db.add_question(1, "1", q), 10 + i)
+    run(bot.on_text(make_update(uid=1, text="Maybe"), make_ctx(b)))
+    assert len(storage.load_answers(1)) == 1 and "menu" in b.sent[-1].text
+
+
+def test_answers_command_lists_and_deletes():
+    with_resume(1)
+    storage.save_answer(1, "Night shifts?", "No")
+    b = FakeBot()
+    run(bot.cmd_answers(make_update(uid=1), make_ctx(b)))
+    assert "Night shifts?" in b.sent[0].text and b.sent[0].kw["reply_markup"].inline_keyboard[0][0].callback_data == "ans:del:0"
+    upd = make_update(uid=1, data="ans:del:0")
+    run(bot.on_answer_button(upd, make_ctx(b)))
+    assert storage.load_answers(1) == [] and "None yet" in upd.callback_query.edit_message_text.call_args.args[0]

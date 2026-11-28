@@ -22,11 +22,15 @@ DISABILITY = ("", "no", "yes")
 EDU_LEVELS = {"phd": "PhD", "masters": "Master's", "bachelors": "Bachelor's", "diploma": "Diploma",
               "class12": "Class XII", "class10": "Class X", "other": "Other"}
 MAX_EDUCATION = 6
+JOB_TYPES = {"fulltime": "Full-time", "internship": "Internship", "contract": "Contract", "parttime": "Part-time",
+             "freelance": "Freelance"}
+MAX_EXPERIENCE = 6
+MONTH_RE = re.compile(r"(19[6-9]\d|20[0-3]\d)-(0[1-9]|1[0-2])")
 MARKS_RE = re.compile(r"\d{1,3}(\.\d{1,2})?\s*(%|/\s*10|/\s*4)?")
 
 # field -> max length (text fields)
 TEXT = {"full_name": 60, "email": 120, "phone": 20, "city": 60, "linkedin": 150, "github": 150,
-        "portfolio": 150, "current_company": 80, "current_title": 80, "preferred_locations": 120,
+        "portfolio": 150, "preferred_locations": 120,
         "work_auth": 80, "gender": 20, "why_default": 400, "cover_note": 600,
         "pincode": 6, "headline": 120, "summary": 400, "key_skills": 200, "languages": 80}
 MULTILINE = ("why_default", "cover_note", "summary")
@@ -44,7 +48,9 @@ class ApplyProfile:
     linkedin: str = ""
     github: str = ""
     portfolio: str = ""
-    current_company: str = ""
+    # [{company, title, type, location, start "YYYY-MM", end "YYYY-MM" | "", current, summary}], newest first
+    experience: list[dict] = field(default_factory=list)
+    current_company: str = ""          # derived from the experience entry marked "I work here now"
     current_title: str = ""
     total_years: float | None = None
     relevant_years: float | None = None
@@ -81,6 +87,9 @@ class ApplyProfile:
         p = cls(**{k: v for k, v in d.items() if k in known})
         if not p.education:
             p.education = _old_education(d)
+        if not p.experience and (p.current_company or p.current_title):   # forms saved before the list
+            p.experience = [{"company": p.current_company, "title": p.current_title, "type": "fulltime",
+                             "location": "", "start": "", "end": "", "current": True, "summary": ""}]
         p.sites = {**default_modes(), **{k: v for k, v in (p.sites or {}).items() if k in SITES and v in MODES}}
         return p
 
@@ -155,6 +164,51 @@ def _education(items, errors: list[str]) -> list[dict]:
     return out
 
 
+def _experience(items, errors: list[str]) -> list[dict]:
+    if items in (None, ""):
+        return []
+    if not isinstance(items, list):
+        errors.append("experience must be a list")
+        return []
+    if len(items) > MAX_EXPERIENCE:
+        errors.append(f"at most {MAX_EXPERIENCE} experience entries")
+        return []
+    this_month = date.today().strftime("%Y-%m")
+    out = []
+    for i, e in enumerate(items, 1):
+        if not isinstance(e, dict):
+            errors.append(f"experience {i}: must be an object")
+            continue
+        v = {k: str(e.get(k) or "").strip() for k in ("company", "title", "type", "location", "start", "end",
+                                                       "summary")}
+        v = {k: (re.sub(r"[\x00-\x09\x0b-\x1f\x7f]", " ", x) if k == "summary" else re.sub(r"[\x00-\x1f\x7f]", " ", x))
+             for k, x in v.items()}
+        current = e.get("current") is True
+        if not (v["company"] or v["title"]):
+            continue                                   # an empty row the user added and didn't fill
+        label = f"experience {i}"
+        if not v["company"] or not v["title"]:
+            errors.append(f"{label}: needs both company and job title")
+        for k, n in (("company", 80), ("title", 80), ("location", 60), ("summary", 200)):
+            if len(v[k]) > n:
+                errors.append(f"{label}: {k} is too long (max {n})")
+        if (v["type"] or "fulltime") not in JOB_TYPES:
+            errors.append(f"{label}: unknown job type")
+        for k in ("start", "end"):
+            if v[k] and not MONTH_RE.fullmatch(v[k]):
+                errors.append(f"{label}: {k} must be a month like 2023-07")
+        if v["start"] and v["start"] > this_month:
+            errors.append(f"{label}: start month is in the future")
+        if current:
+            v["end"] = ""
+        elif v["start"] and v["end"] and v["end"] < v["start"]:
+            errors.append(f"{label}: end month is before start month")
+        out.append({"company": v["company"][:80], "title": v["title"][:80], "type": v["type"] or "fulltime",
+                    "location": v["location"][:60], "start": v["start"], "end": v["end"], "current": current,
+                    "summary": v["summary"][:200]})
+    return out
+
+
 def _num(v, lo: float, hi: float, name: str, errors: list[str], integer: bool = False):
     if v in (None, ""):
         return None
@@ -214,6 +268,9 @@ def from_form(data) -> tuple[ApplyProfile | None, list[str]]:
     p.current_ctc_lpa = _num(data.get("current_ctc_lpa"), 0, 500, "current CTC", errors)
     p.expected_ctc_lpa = _num(data.get("expected_ctc_lpa"), 0, 500, "expected CTC", errors)
     p.education = _education(data.get("education"), errors)
+    p.experience = _experience(data.get("experience"), errors)
+    now = next((x for x in p.experience if x["current"]), None)
+    p.current_company, p.current_title = (now["company"], now["title"]) if now else ("", "")
     for k, allowed in (("notice", NOTICE), ("relocate", YES_NO), ("sponsorship", YES_NO),
                        ("work_mode", WORK_MODES), ("disability", DISABILITY)):
         v = str(data.get(k, getattr(p, k)) or "").strip().lower()

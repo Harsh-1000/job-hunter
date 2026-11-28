@@ -190,8 +190,9 @@ def parse_kit(d) -> dict | None:
     note = " ".join(note.split())
     if len(note) > 200:
         note = note[:199].rstrip() + "…"
+    unknown = [" ".join(q.split())[:200] for q in d.get("unknown_questions") or [] if isinstance(q, str) and q.strip()]
     return {"cover_note": d["cover_note"].strip()[:1500], "answers": answers[:8], "highlights": highlights,
-            "referral_note": note}
+            "referral_note": note, "unknown": unknown[:3]}
 
 
 def fit_note(note: str, limit: int = NOTE_LIMIT) -> str:
@@ -226,8 +227,9 @@ def referral_payload(row, resume_text: str, person: str, name: str, years: float
             | {"id": row["job_id"], "description": (row["description"] or "")[:MAX_TEXT // 2]}}
 
 
-def prepare_payload(row, resume_text: str, profile: dict) -> dict:
+def prepare_payload(row, resume_text: str, profile: dict, answers: list[dict] | None = None) -> dict:
     return {"resume": {"text": (resume_text or "")[:MAX_TEXT]}, "profile": profile,
+            "answers": [{"q": a["q"], "a": a["a"]} for a in (answers or [])],
             "job": {k: (row[k] or "") for k in ("title", "company", "location")}
             | {"description": (row["description"] or "")[:MAX_TEXT]}}
 

@@ -66,6 +66,12 @@ CREATE TABLE IF NOT EXISTS cycles (
     ts TEXT NOT NULL, searches INTEGER, listings INTEGER, new_jobs INTEGER, matched INTEGER, error TEXT
 );
 CREATE INDEX IF NOT EXISTS cycles_ts ON cycles(ts);
+CREATE TABLE IF NOT EXISTS questions (     -- things a job form asks that we don't know: asked in Telegram
+    id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, job_id TEXT, question TEXT NOT NULL,
+    status TEXT NOT NULL,          -- open | asked | answered | skipped
+    message_id INTEGER, answer TEXT, ts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS questions_user ON questions(user_id, status);
 CREATE TABLE IF NOT EXISTS ai_prepared (
     user_id INTEGER NOT NULL, job_id TEXT NOT NULL, kit TEXT NOT NULL, ts TEXT NOT NULL,
     PRIMARY KEY (user_id, job_id)
@@ -195,6 +201,7 @@ def delete_user(user_id: int) -> None:
         c.execute("DELETE FROM deliveries WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM user_queries WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM ai_prepared WHERE user_id=?", (user_id,))
+        c.execute("DELETE FROM questions WHERE user_id=?", (user_id,))
         c.execute("DELETE FROM users WHERE id=?", (user_id,))
         if row:
             c.execute("DELETE FROM messages WHERE chat_id=?", (row["chat_id"],))
@@ -376,6 +383,7 @@ def prune(job_days: int = 30, seen_days: int = 35) -> None:
         c.execute("DELETE FROM cycles WHERE ts < ?", (iso(now() - timedelta(days=2)),))
         c.execute("DELETE FROM ai_verdicts WHERE ts < ?", (cut,))
         c.execute("DELETE FROM ai_prepared WHERE ts < ?", (cut,))
+        c.execute("DELETE FROM questions WHERE ts < ? AND status IN ('answered','skipped')", (cut,))
 
 
 # ---------------- Claude verdicts ----------------
@@ -468,3 +476,47 @@ def tracked_messages(chat_id: int, keep_kinds: tuple[str, ...] = ()) -> list[int
 def forget_messages(chat_id: int, ids: list[int]) -> None:
     with conn() as c:
         c.executemany("DELETE FROM messages WHERE chat_id=? AND message_id=?", [(chat_id, i) for i in ids])
+
+
+# ---------------- questions for the user (answer bank) ----------------
+
+def _norm_q(q: str) -> str:
+    return " ".join("".join(ch for ch in q.lower() if ch.isalnum() or ch.isspace()).split())
+
+
+def add_question(user_id: int, job_id: str | None, question: str) -> int | None:
+    """Queue a question to ask in Telegram. None if the same question is already waiting."""
+    question = " ".join(question.split())[:200]
+    if not question:
+        return None
+    with conn() as c:
+        for r in c.execute("SELECT question FROM questions WHERE user_id=? AND status IN ('open','asked')",
+                           (user_id,)):
+            if _norm_q(r["question"]) == _norm_q(question):
+                return None
+        cur = c.execute("INSERT INTO questions(user_id, job_id, question, status, ts) VALUES (?,?,?,?,?)",
+                        (user_id, job_id, question, "open", iso()))
+        return cur.lastrowid
+
+
+def questions(user_id: int, statuses: tuple[str, ...]) -> list[sqlite3.Row]:
+    with conn() as c:
+        return c.execute(f"SELECT * FROM questions WHERE user_id=? AND status IN ({','.join('?' * len(statuses))}) "
+                         "ORDER BY id", (user_id, *statuses)).fetchall()
+
+
+def question_asked(qid: int, message_id: int) -> None:
+    with conn() as c:
+        c.execute("UPDATE questions SET status='asked', message_id=? WHERE id=?", (message_id, qid))
+
+
+def question_by_message(user_id: int, message_id: int) -> sqlite3.Row | None:
+    with conn() as c:
+        return c.execute("SELECT * FROM questions WHERE user_id=? AND message_id=? AND status='asked'",
+                         (user_id, message_id)).fetchone()
+
+
+def close_question(qid: int, answer: str | None) -> None:
+    with conn() as c:
+        c.execute("UPDATE questions SET status=?, answer=? WHERE id=?",
+                  ("answered" if answer else "skipped", answer, qid))

@@ -75,8 +75,9 @@ PREP_SCHEMA = {
             "required": ["question", "answer"], "additionalProperties": False}},
         "highlights": {"type": "array", "items": {"type": "string"}},
         "referral_note": {"type": "string"},
+        "unknown_questions": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["cover_note", "answers", "highlights", "referral_note"],
+    "required": ["cover_note", "answers", "highlights", "referral_note", "unknown_questions"],
     "additionalProperties": False,
 }
 
@@ -96,7 +97,12 @@ answers: 5-8 likely screening questions for THIS job and the answers to paste. A
   Each answer at most 80 words.
 highlights: exactly 3 resume points (short) the candidate should stress for this job.
 referral_note: a LinkedIn connection note asking an employee for a referral to this job, at most 200 characters,
-  starting "Hi [Name],"."""
+  starting "Hi [Name],".
+unknown_questions: up to 3 short questions this job's application form will very likely ask (from the job text:
+  shifts, on-site days, a specific certification, a language, a bond, a portfolio, years with a tool...) that
+  neither <candidate>, <profile> nor <saved_answers> answers. Ask them plainly, one fact each, so the candidate can
+  reply in a few words. [] if everything is covered. Never ask for passwords, OTPs or ID numbers. For those
+  facts, write "[to confirm]" in the answers above instead of guessing."""
 
 
 REF_SCHEMA = {
@@ -270,11 +276,15 @@ def prepare_prompt(body: dict) -> str:
     r, j, p = body.get("resume") or {}, body.get("job") or {}, body.get("profile") or {}
     if not j.get("title") or not r.get("text"):
         raise AIError("need resume.text and job.title", 400)
-    prof = "\n".join(f"{_clip(k, 40)}: {_clip(v, 600)}" for k, v in list(p.items())[:40] if v not in ("", None))
+    prof = "\n".join(f"{_clip(k, 40)}: {_clip(json.dumps(v) if isinstance(v, (list, dict)) else v, 1500)}"
+                     for k, v in list(p.items())[:50] if v not in ("", None, [], {}))
+    saved = "\n".join(f"Q: {_clip(a.get('q'), 200)}\nA: {_clip(a.get('a'), 300)}"
+                      for a in (body.get("answers") or [])[-60:] if isinstance(a, dict))
     return "\n".join([
         PREP_RULES, "",
         "<candidate>", _clip(r.get("text"), MAX_TEXT), "</candidate>", "",
         "<profile>", prof or "(not filled in)", "</profile>", "",
+        "<saved_answers>", saved or "(none yet)", "</saved_answers>", "",
         "<job>",
         f"Title: {_clip(j.get('title'), 200)}",
         f"Company: {_clip(j.get('company'), 120)}",

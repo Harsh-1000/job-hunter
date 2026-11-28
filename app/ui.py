@@ -51,6 +51,7 @@ I watch LinkedIn for new jobs that fit <b>your</b> resume and send them the mome
 /insights – skills you're missing most
 /alive – 🟢 is it working? (is the bot hunting for me right now)
 /form – 📝 application form (fill once; choose auto-apply sites)
+/answers – 🗂 your saved answers to job-form questions (Claude asks you once)
 🤖 Claude judges the fit when your admin allowed it (⚙️ Filters → 🤖 to switch off)
 /status – stats · /pause – pause or resume alerts
 /clear – clear this chat · /deleteme – delete all your data
@@ -580,6 +581,34 @@ def apply_profile_text(p, login_sites: list[str], signed_in: dict | None = None)
     if p.missing():
         lines.append("\n⚠️ Still missing: " + e(", ".join(p.missing())))
     return "\n".join(lines)
+
+
+# ---------- answer bank ----------
+
+def question_text(question: str, job_title: str = "") -> str:
+    where = f" for <b>{e(job_title)}</b>" if job_title else ""
+    return (f"❓ <b>A job form{where} will ask:</b>\n{e(question)}\n\n"
+            "<i>Reply to this message with your answer (a few words is fine). I'll save it and use it for every "
+            "form that asks this. Reply <code>skip</code> to leave it.</i>")
+
+
+def answers_text(items: list[dict], waiting: int) -> str:
+    if not items:
+        out = ("🗂 <b>Saved answers</b>\nNone yet. When Claude prepares or fills a job form and meets a question your "
+               "📝 form doesn't cover, I ask you here, once, and save the answer.")
+    else:
+        out = "🗂 <b>Saved answers</b> (used for every form that asks these)\n\n" + "\n\n".join(
+            f"{i}. <i>{e(a['q'])}</i>\n→ <b>{e(a['a'])}</b>" for i, a in enumerate(items, 1))
+    if waiting:
+        out += f"\n\n❓ {waiting} question(s) waiting for your answer."
+    return out[:4000]
+
+
+def answers_kb(items: list[dict]) -> InlineKeyboardMarkup | None:
+    if not items:
+        return None
+    rows = [[B(f"🗑 {i}. {a['q'][:28]}", callback_data=f"ans:del:{i - 1}")] for i, a in enumerate(items, 1)]
+    return InlineKeyboardMarkup(rows[:40])
 
 
 # ---------- insights ----------

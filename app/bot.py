@@ -10,7 +10,7 @@ from datetime import datetime, time as dtime, timedelta, timezone
 from functools import wraps
 from zoneinfo import ZoneInfo
 
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, Forbidden, NetworkError, TelegramError, TimedOut
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler,
@@ -535,6 +535,9 @@ def apply_text_setting(f: Filters, key: str, text: str) -> str:
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> None:
     key = ctx.user_data.get("awaiting")
     if not key:
+        question = question_for_reply(user["id"], update.message)
+        if question is not None:
+            return await answer_question(update, ctx, user, question, update.message.text)
         return await reply(update, ctx, "Use the menu below 👇, or send me your resume as a file.",
                            reply_markup=ui.MAIN_KB)
     f, p = load(user["id"])
@@ -652,7 +655,8 @@ async def on_prepare_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user
         client = ai_mod.AIClient()
         try:
             kit = await client.prepare(ai_mod.prepare_payload(row, storage.resume_text(user["id"]),
-                                                              prof.for_claude() if prof else {}))
+                                                              prof.for_claude() if prof else {},
+                                                              storage.load_answers(user["id"])))
         finally:
             await client.close()
             busy.discard(job_id)
@@ -672,6 +676,68 @@ async def on_prepare_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user
     if not prof:
         await reply(update, ctx, "💡 Fill the 📝 Application form once and the answers use your real notice period, "
                                  "CTC and details.", reply_markup=ui.MAIN_KB)
+    for question in kit.get("unknown") or []:   # what this job's form will ask that we don't know yet
+        db.add_question(user["id"], job_id, question)
+    await ask_questions(ctx.bot, user, row["title"])
+
+
+# =============== the answer bank: Claude asks, you answer once ===============
+
+MAX_OPEN_ASKS = 3
+
+
+async def ask_questions(bot, user, job_title: str = "") -> int:
+    """Send waiting questions (a few at a time) as messages you reply to. Returns how many were sent."""
+    asked = len(db.questions(user["id"], ("asked",)))
+    sent = 0
+    for q in db.questions(user["id"], ("open",))[:max(0, MAX_OPEN_ASKS - asked)]:
+        msg = await send(bot, user["chat_id"], ui.question_text(q["question"], job_title),
+                         reply_markup=ForceReply(input_field_placeholder="Your answer (or: skip)"))
+        db.question_asked(q["id"], msg.message_id)
+        sent += 1
+    return sent
+
+
+async def answer_question(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user, q, text: str) -> None:
+    answer = " ".join((text or "").split())[:300]
+    if answer.lower() in ("skip", "-", "/skip", "pass"):
+        db.close_question(q["id"], None)
+        await reply(update, ctx, "⏭ Skipped. I'll write “[to confirm]” where a form asks it.", reply_markup=ui.MAIN_KB)
+    else:
+        db.close_question(q["id"], answer)
+        storage.save_answer(user["id"], q["question"], answer)
+        await reply(update, ctx, f"✅ Saved: <i>{e(q['question'])}</i> → <b>{e(answer)}</b>\n"
+                                 "I'll use it for every form that asks this. See all: /answers", reply_markup=ui.MAIN_KB)
+    await ask_questions(ctx.bot, user)
+
+
+def question_for_reply(user_id: int, message) -> object | None:
+    """The question this text answers: the one replied to, else (one question waiting) that one."""
+    to = getattr(message, "reply_to_message", None)
+    if to is not None:
+        return db.question_by_message(user_id, to.message_id)
+    waiting = db.questions(user_id, ("asked",))
+    return waiting[0] if len(waiting) == 1 else None
+
+
+@active_only
+async def cmd_answers(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> None:
+    items = storage.load_answers(user["id"])
+    await reply(update, ctx, ui.answers_text(items, len(db.questions(user["id"], ("open", "asked")))),
+                reply_markup=ui.answers_kb(items))
+    await ask_questions(ctx.bot, user)
+
+
+@active_only
+async def on_answer_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE, user) -> None:
+    q = update.callback_query
+    _, action, idx = q.data.split(":", 2)
+    if action == "del" and idx.isdigit() and storage.delete_answer(user["id"], int(idx)):
+        await q.answer("Deleted")
+    else:
+        await q.answer("Already gone")
+    items = storage.load_answers(user["id"])
+    await q.edit_message_text(ui.answers_text(items, 0), parse_mode=ParseMode.HTML, reply_markup=ui.answers_kb(items))
 
 
 def _name_from_saved_resume(user_id: int) -> str:
@@ -1113,6 +1179,7 @@ async def on_error(update: object, ctx: ContextTypes.DEFAULT_TYPE) -> None:
 COMMANDS = [
     ("alive", "🟢 Is it working? Am I being hunted for?"),
     ("form", "📝 Application form (fill once, choose auto-apply sites)"),
+    ("answers", "🗂 Saved answers to job-form questions"),
     ("scan", "🔍 Search LinkedIn now"), ("filters", "⚙️ All filters"), ("resume", "📄 Your resume"),
     ("titles", "🔎 Add / remove job titles"), ("addtitle", "➕ Add job titles"), ("location", "📍 Set locations"), ("threshold", "🎯 Min match %"),
     ("years", "👤 Your years of experience"), ("saved", "⭐ Saved & applied jobs"),
@@ -1190,6 +1257,8 @@ def build() -> Application:
     app.add_handler(CallbackQueryHandler(on_job_button, pattern=r"^j:"))
     app.add_handler(CallbackQueryHandler(on_referral_button, pattern=r"^ref:"))
     app.add_handler(CallbackQueryHandler(on_prepare_button, pattern=r"^prep:", block=False))
+    app.add_handler(CallbackQueryHandler(on_answer_button, pattern=r"^ans:"))
+    app.add_handler(CommandHandler("answers", cmd_answers, filters=private))
     app.add_handler(CallbackQueryHandler(on_resume_button, pattern=r"^r:"))
     app.add_handler(CallbackQueryHandler(on_clear_button, pattern=r"^c:"))
     app.add_handler(CallbackQueryHandler(on_admin_button, pattern=r"^a:"))
